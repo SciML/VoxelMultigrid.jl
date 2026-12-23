@@ -9,9 +9,15 @@ the arrays of a GPU package, whose extension adds the method.
 function run_kernel!(body::F, out::Array, range, args...) where {F}
     slices = CartesianIndices(Base.front(range)); m = last(range)
     if length(slices) * m < 4096
-        for k in 1:m, I in slices; body((Tuple(I)..., k), out, args...); end
+        for k in 1:m, I in slices
+            body((Tuple(I)..., k), out, args...)
+        end
     else
-        Threads.@threads for k in 1:m; for I in slices; body((Tuple(I)..., k), out, args...); end; end
+        Threads.@threads for k in 1:m
+            for I in slices
+                body((Tuple(I)..., k), out, args...)
+            end
+        end
     end
     return out
 end
@@ -43,12 +49,14 @@ end
     return s
 end
 @inline function gather_term!(I, y, u, k, Ke, fields)
-    @inbounds for f in 1:length(fields); y[I[1], I[2], I[3], fields[f]] += node_row(u, k, Ke, fields, I, f); end
+    return @inbounds for f in 1:length(fields)
+        y[I[1], I[2], I[3], fields[f]] += node_row(u, k, Ke, fields, I, f)
+    end
 end
 # The property summed over the cells of each node with the corner's diagonal entry of K_e.
 @inline function add_diagonal!(I, d, k, corner, f)
     n = size(k); s = zero(eltype(d))
-    @inbounds begin
+    return @inbounds begin
         for dz in 0:1, dy in 0:1, dx in 0:1
             c = (I[1] - dx, I[2] - dy, I[3] - dz)
             (1 <= c[1] <= n[1] && 1 <= c[2] <= n[2] && 1 <= c[3] <= n[3]) && (s += k[c[1], c[2], c[3]] * corner[1 + dx + 2dy + 4dz])
@@ -59,14 +67,18 @@ end
 # Between grids, `s` is how many fine cells make a coarse one along each axis, 1 or 2.
 @inline function coarsen_cells!(I, kc, k, s)
     t = zero(eltype(kc))
-    @inbounds for c in 0:1, b in 0:1, a in 0:1; t += k[s[1] * I[1] - a * (s[1] - 1), s[2] * I[2] - b * (s[2] - 1), s[3] * I[3] - c * (s[3] - 1)]; end
-    @inbounds kc[I[1], I[2], I[3]] = t / 8
+    @inbounds for c in 0:1, b in 0:1, a in 0:1
+        t += k[s[1] * I[1] - a * (s[1] - 1), s[2] * I[2] - b * (s[2] - 1), s[3] * I[3] - c * (s[3] - 1)]
+    end
+    return @inbounds kc[I[1], I[2], I[3]] = t / 8
 end
 @inline parents(i, s) = s == 1 ? (i, i) : ((i + 1) >> 1, (i + 2) >> 1)
 @inline function add_prolonged!(I, u, c, s)
     t = zero(eltype(u))
-    @inbounds for z in parents(I[3], s[3]), y in parents(I[2], s[2]), x in parents(I[1], s[1]); t += c[x, y, z, I[4]]; end
-    @inbounds u[I[1], I[2], I[3], I[4]] += t / 8
+    @inbounds for z in parents(I[3], s[3]), y in parents(I[2], s[2]), x in parents(I[1], s[1])
+        t += c[x, y, z, I[4]]
+    end
+    return @inbounds u[I[1], I[2], I[3], I[4]] += t / 8
 end
 @inline function restrict_nodes!(I, c, r, s)
     m = size(r); t = zero(eltype(c))
@@ -75,7 +87,7 @@ end
         (1 <= f[1] <= m[1] && 1 <= f[2] <= m[2] && 1 <= f[3] <= m[3]) || continue
         t += r[f[1], f[2], f[3], I[4]] / (1 << (abs(dx) + abs(dy) + abs(dz)))
     end
-    @inbounds c[I[1], I[2], I[3], I[4]] = t
+    return @inbounds c[I[1], I[2], I[3], I[4]] = t
 end
 @inline inject_nodes!(I, c, f, s) = @inbounds c[I[1], I[2], I[3], I[4]] = f[s[1] * (I[1] - 1) + 1, s[2] * (I[2] - 1) + 1, s[3] * (I[3] - 1) + 1, I[4]]
 
@@ -88,15 +100,19 @@ struct Level{A, T <: Tuple}
 end
 function Level(terms::Tuple, diag, free)
     d = copy(diag); nodes = size(d)[1:3]; E = eltype(d)
-    for t in terms, (i, f) in enumerate(t.fields); run_kernel!(add_diagonal!, d, nodes, t.k, Tuple(E.(t.diagonal[:, i])), f); end
+    for t in terms, (i, f) in enumerate(t.fields)
+        run_kernel!(add_diagonal!, d, nodes, t.k, Tuple(E.(t.diagonal[:, i])), f)
+    end
     @. d = ifelse(free > 0, 1 / d, zero(E))
-    Level(terms, diag, free, d, similar(d), similar(d), similar(d), similar(d))
+    return Level(terms, diag, free, d, similar(d), similar(d), similar(d), similar(d))
 end
 
 "`y = A u` on level `l`, for `u` zero on the fixed dofs."
 function apply!(y, u, l::Level)
     @. y = l.diag * u
-    for t in l.terms; run_kernel!(gather_term!, y, size(y)[1:3], u, t.k, t.Ke, t.fields); end
+    for t in l.terms
+        run_kernel!(gather_term!, y, size(y)[1:3], u, t.k, t.Ke, t.fields)
+    end
     y .*= l.free
     return y
 end
@@ -147,17 +163,19 @@ function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
         dg = run_kernel!(restrict_nodes!, similar(diag, nodes), nodes, dg, s); free = run_kernel!(inject_nodes!, similar(free, nodes), nodes, free, s)
     end
     A = Matrix(assemble([(law, fields, Array(k)) for ((law, fields, _), k) in zip(terms, ks)], h, Array(length(levels) == 1 ? first_diag : dg), Array(free)))
-    length(levels) == 1 && for (w, g) in shifts; v = Float64.(vec(Array(w))) .* vec(Array(free)); A = A .+ g .* v .* v'; end     # here nothing finer adds them
+    length(levels) == 1 && for (w, g) in shifts
+        v = Float64.(vec(Array(w))) .* vec(Array(free)); A = A .+ g .* v .* v'
+    end     # here nothing finer adds them
     M = similar(diag, size(A)...); copyto!(M, E.(dense_inverse(A, vec(Array(free)))))
-    Hierarchy(Tuple(levels), steps, M, top, shifts)
+    return Hierarchy(Tuple(levels), steps, M, top, shifts)
 end
 "Inverse of the coarsest matrix on its free dofs, zero elsewhere. A mode that no coarse dof holds is left to the finer grids."
 function dense_inverse(A, free)
     on = findall(>(0), free); inverse = zeros(size(A)); S = Symmetric(Float64.(A[on, on])); F = cholesky(S; check = false)
-    if issuccess(F) && minimum(LinearAlgebra.diag(F.U)) > 1e-7 * maximum(LinearAlgebra.diag(F.U))
+    if issuccess(F) && minimum(LinearAlgebra.diag(F.U)) > 1.0e-7 * maximum(LinearAlgebra.diag(F.U))
         inverse[on, on] = inv(F)
     else
-        V = eigen(S); cut = 1e-10 * maximum(V.values); inverse[on, on] = V.vectors * ((λ -> λ > cut ? 1 / λ : 0.0).(V.values) .* V.vectors')
+        V = eigen(S); cut = 1.0e-10 * maximum(V.values); inverse[on, on] = V.vectors * ((λ -> λ > cut ? 1 / λ : 0.0).(V.values) .* V.vectors')
     end
     return inverse
 end
@@ -165,7 +183,11 @@ end
 "Chebyshev smoothing of degree `degree` for `A u = r` on the upper part `[top / 6, top]` of the spectrum of `D⁻¹A`; from zero when `zero_start`."
 function smooth!(l::Level, top, degree, zero_start)
     E = eltype(l.u); b, a = 1.05top, top / 6; θ, δ = (b + a) / 2, (b - a) / 2; σ = θ / δ; ρ = 1 / σ
-    if zero_start; l.t .= l.r; fill!(l.u, 0) else apply!(l.t, l.u, l); @. l.t = l.r - l.t end
+    if zero_start
+        l.t .= l.r; fill!(l.u, 0)
+    else
+        apply!(l.t, l.u, l); @. l.t = l.r - l.t
+    end
     @. l.p = l.dinv * l.t / E(θ); l.u .+= l.p
     for _ in 2:degree
         apply!(l.t, l.u, l); ρn = 1 / (2σ - ρ)
@@ -180,13 +202,15 @@ function vcycle!(H::Hierarchy, i = 1; degree = 3)
     apply!(l.t, l.u, l); @. l.t = l.r - l.t
     c = H.levels[i + 1]; run_kernel!(restrict_nodes!, c.r, size(c.r), l.t, H.steps[i]); c.r .*= c.free
     vcycle!(H, i + 1; degree); run_kernel!(add_prolonged!, l.u, size(l.u), c.u, H.steps[i]); l.u .*= l.free
-    smooth!(l, H.top[i], degree, false)
+    return smooth!(l, H.top[i], degree, false)
 end
 
 "The solver's operator on the finest level: `apply!` and the rank-one terms."
 function apply!(y, u, H::Hierarchy)
     apply!(y, u, H.levels[1])
-    for (w, g) in H.shifts; y .+= eltype(y)(g * dot(w, u)) .* w; end
+    for (w, g) in H.shifts
+        y .+= eltype(y)(g * dot(w, u)) .* w
+    end
     return y
 end
 
@@ -195,8 +219,10 @@ struct VoxelSolveError <: Exception
     iterations::Int
     residual::Float64
 end
-Base.showerror(io::IO, e::VoxelSolveError) = print(io, "VoxelSolveError: the voxel solve stalled at a relative residual of ", e.residual, " after ",
-    e.iterations, " iterations. Is every field held somewhere, by a fixed value or an exchange?")
+Base.showerror(io::IO, e::VoxelSolveError) = print(
+    io, "VoxelSolveError: the voxel solve stalled at a relative residual of ", e.residual, " after ",
+    e.iterations, " iterations. Is every field held somewhere, by a fixed value or an exchange?"
+)
 
 # The operator and its preconditioner as Krylov solvers take them, on flat vectors.
 Base.eltype(H::Hierarchy) = eltype(H.levels[1].diag)
@@ -209,7 +235,7 @@ LinearAlgebra.mul!(y::AbstractVector, H::Hierarchy, x::AbstractVector) = (apply!
 "The operator of a `hierarchy` for a SciML `LinearProblem`."
 function linear_operator(H::Hierarchy)
     x = vec(similar(H.levels[1].diag)); fill!(x, 0)
-    FunctionOperator((y, v, u, p, t) -> mul!(y, H, v), x, x; isinplace = true, issymmetric = true, isposdef = true, isconstant = true)
+    return FunctionOperator((y, v, u, p, t) -> mul!(y, H, v), x, x; isinplace = true, issymmetric = true, isposdef = true, isconstant = true)
 end
 
 "One V-cycle of a `hierarchy` as a preconditioner for the operator `H`: takes `mul!` and `ldiv!`."
@@ -227,7 +253,7 @@ LinearAlgebra.mul!(y::AbstractVector, P::VCycle, r::AbstractVector) = ldiv!(y, P
 Solve `A u = b` on the free dofs, starting from `u`, to a residual of `tol` times the norm of `b`. Fixed dofs of
 `u` are set to zero.
 """
-function solve!(u, b, H::Hierarchy; tol = 1e-6, maxit = 400)
+function solve!(u, b, H::Hierarchy; tol = 1.0e-6, maxit = 400)
     free = H.levels[1].free; u .*= free; load = vec(b .* free); size_b = norm(load)
     size_b == 0 && (fill!(u, 0); return 0)
     left() = (q = similar(load); mul!(q, H, vec(u)); q .= load .- q; norm(q) / size_b)
@@ -250,9 +276,11 @@ function assemble(terms, h, diag, free)
         K = first(element(law, h))
         for c in CartesianIndices(k)
             ids = [(f - 1) * N + L[c + CartesianIndex(a, b, d)] for f in fields for d in 0:1 for b in 0:1 for a in 0:1] |> vec
-            for q in eachindex(ids), p in eachindex(ids); push!(I, ids[p]); push!(J, ids[q]); push!(V, k[c] * K[p, q]); end
+            for q in eachindex(ids), p in eachindex(ids)
+                push!(I, ids[p]); push!(J, ids[q]); push!(V, k[c] * K[p, q])
+            end
         end
     end
     A = sparse(I, J, V, length(diag), length(diag)) + spdiagm(vec(Float64.(diag))); P = spdiagm(vec(Float64.(free)))
-    P * A * P + (LinearAlgebra.I - P)
+    return P * A * P + (LinearAlgebra.I - P)
 end
