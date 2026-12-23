@@ -33,6 +33,7 @@ VoxelSolveError
 
 ```@docs
 linear_operator
+MultigridCG
 VCycle
 ```
 

@@ -31,8 +31,9 @@ u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)
 - For elasticity use `(ElasticLaw(0.3), [1, 2, 3], E)`; sides without a fixed value are load-free. Several laws add up.
 - On a GPU, make `k`, `diag`, `free`, `load` and `u` `CuArray`s.
 - `solve!` starts from `u`, and throws `VoxelSolveError` when it does not reach `tol`.
-- `solve!` runs Krylov.jl's conjugate gradients. The same solver works through LinearSolve.jl:
-  `solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H))`.
+- `solve!` runs Krylov.jl's conjugate gradients. The same solver works through LinearSolve.jl, which
+  returns a retcode instead of throwing: `solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG())`.
+  `VCycle(H)` is a preconditioner for its other Krylov methods.
 - `update_hierarchy!(H, [k_new])` changes the properties without building the levels again; the LinearSolve.jl operator and
   preconditioner made from `H` follow.
 - `assemble` gives the same operator as a sparse matrix, for checks.

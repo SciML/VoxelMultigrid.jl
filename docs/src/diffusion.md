@@ -33,14 +33,24 @@ round.(u[1:4:end, n ÷ 2 + 1, n ÷ 2 + 1, 1]; digits = 3)
 
 ## Through LinearSolve.jl
 
-[`linear_operator`](@ref) and [`VCycle`](@ref) are the operator and the preconditioner of the same solve, for a
-SciML `LinearProblem` on flat vectors. LinearSolve.jl exports a `solve!` of its own, so import the names you need
+[`linear_operator`](@ref) is the operator for a SciML `LinearProblem` on flat vectors, and [`MultigridCG`](@ref) runs the
+solver of this package on it. LinearSolve.jl exports a `solve!` of its own, so import the names you need
 from it; after `using LinearSolve` the unqualified `solve!` is ambiguous.
 
 ```@example diffusion
-using LinearSolve: LinearProblem, KrylovJL_CG, solve
+using LinearSolve: LinearProblem, solve
 
-sol = solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-10, abstol = 0.0)
+sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0)
+sol.retcode, sol.iters, maximum(abs, sol.u .- vec(u))
+```
+
+A solve that misses the tolerance does not throw here; `sol.retcode` says so. To use the V-cycle in another Krylov method,
+pass [`VCycle`](@ref) as its preconditioner:
+
+```@example diffusion
+using LinearSolve: KrylovJL_MINRES
+
+sol = solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_MINRES(); Pl = VCycle(H), reltol = 1.0e-10, abstol = 0.0)
 maximum(abs, sol.u .- vec(u))
 ```
 

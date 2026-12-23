@@ -393,6 +393,17 @@ function linear_operator(H::Hierarchy; update_func! = nothing, u = nothing, p = 
     )
 end
 
+"""
+    hierarchy(L) -> Hierarchy
+
+The hierarchy behind an operator `L` made by [`linear_operator`](@ref), for example to change its coefficients with
+[`update_hierarchy!`](@ref).
+"""
+function hierarchy(L)
+    L isa FunctionOperator && L.op isa HierarchyAction || throw(ArgumentError(lazy"expected the operator that `linear_operator(H)` returns, got a $(typeof(L))"))
+    return L.op.H
+end
+
 "One V-cycle of a `hierarchy` as a preconditioner for the operator `H`: takes `mul!` and `ldiv!`."
 struct VCycle{T <: Hierarchy}
     H::T
@@ -420,6 +431,63 @@ function solve!(u, b, H::Hierarchy; tol = 1.0e-6, maxit = 400)
     residual <= max(100tol, sqrt(eps(real(eltype(u))))) && stats.niter < maxit || throw(VoxelSolveError(stats.niter, residual))
     return stats.niter
 end
+
+# `solve!` for LinearSolve.jl: it reports a failure instead of throwing, stops at a residual norm of `abstol + reltol * norm(b)`,
+# judged on the `u` it returns, and runs in the storage of `work`. A `u` that is a worse guess than zero is not used.
+function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
+    (; krylov, x, load, left) = work; free = vec(H.levels[1].free); T = eltype(u)
+    load .= vec(b) .* free; size_b = norm(load); target = abstol + reltol * size_b
+    residual_norm() = (mul!(left, H, x); left .= load .- left; norm(left))
+    x .= vec(u) .* free; residual = residual_norm()
+    residual <= size_b || (fill!(x, 0); residual = residual_norm())
+    u .= x; iterations = 0; advancing = true; broke_down = false
+    while advancing && isfinite(residual) && residual > target && iterations < maxiters
+        count, broke_down = correction!(krylov, left, H; target, itmax = maxiters - iterations, verbose)
+        iterations += count; x .= T.(x .+ krylov.x)      # rounded as `u` will be
+        last_residual = residual; residual = residual_norm()
+        residual < last_residual ? (u .= x) : (residual = last_residual)
+        advancing = !broke_down && residual <= last_residual / 2      # the running residual can vanish without the true one
+    end
+    return (; iterations, residual, converged = residual <= target, broke_down)
+end
+"""
+Conjugate gradients on `A e = r` from zero, with `e` in `krylov.x`, until the running residual is at most `target`. Returns the
+iterations and whether Krylov.jl gave up: it throws when the preconditioner is not finite or not positive definite.
+"""
+function correction!(krylov, r, H; target, itmax, verbose)
+    none = zero(eltype(r)); count = Ref(0)
+    try
+        cg!(krylov, H, r; M = VCycle(H), atol = none, rtol = none, itmax, verbose, callback = w -> (count[] += 1; norm(w.r) <= target))
+    catch e
+        e isa ErrorException || rethrow()
+        return (count[], true)
+    end
+    return (count[], false)
+end
+
+"""
+    MultigridCG()
+
+The solver of this package as an algorithm for LinearSolve.jl, available once that package is loaded: conjugate gradients
+preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
+needs no preconditioner, and does not use `Pl` and `Pr` when they are given.
+
+```julia
+sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)
+```
+
+With `init` and `solve!`, the cache follows [`update_hierarchy!`](@ref) and `update_coefficients!`, and each solve starts from
+the solution before it, or from `u0`, unless zero is the better guess.
+
+`sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
+`abstol + reltol * norm(b)` in the Euclidean norm. It is `MaxIters` when `maxiters` ran out first, `Stalled` when the residual
+stopped falling, as in a problem without a solution or below what the number type can resolve, and `Failure` when the
+coefficients or `b` are not finite or the operator is not positive semidefinite. None of these throws. `sol.iters` is the
+number of iterations and `sol.resid[]` the norm of the residual.
+
+As in [`solve!`](@ref), fixed dofs of `sol.u` are zero, and the entries of `b` there take no part, in the norms either.
+"""
+function MultigridCG end
 
 "Call `add(i, j, v)` for every entry `v` that a law with element matrix `K` adds to row `i` and column `j` of the matrix."
 function each_entry(add::F, K, fields, k, nodes) where {F}

@@ -31,13 +31,13 @@ hierarchy. The hierarchy copies what it is given, so writing into `k` afterwards
 
 ## With a LinearSolve.jl cache
 
-[`linear_operator`](@ref) and [`VCycle`](@ref) refer to the hierarchy, so one update reaches both the operator and the
-preconditioner of a cache:
+[`linear_operator`](@ref) refers to the hierarchy, so an update reaches the operator and the preconditioner of a
+[`MultigridCG`](@ref) cache at once:
 
 ```@example updating
-using LinearSolve: LinearSolve, LinearProblem, KrylovJL_CG, init
+using LinearSolve: LinearSolve, LinearProblem, init
 
-cache = init(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-10, abstol = 0.0)
+cache = init(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0)
 first_solve = copy(LinearSolve.solve!(cache).u)
 
 update_hierarchy!(H, [k])
@@ -45,23 +45,21 @@ sol = LinearSolve.solve!(cache)
 sol.retcode, maximum(sol.u) / maximum(first_solve)
 ```
 
-Leave `A` aliased, which is the default for the Krylov methods. A cache made with a copy of the operator would not see the
-update. LinearSolve.jl measures `reltol` in the norm of the preconditioner, [`solve!`](@ref) in the Euclidean norm of the
-residual. Check `sol.retcode`: a solve that runs out of iterations says so there, and Krylov.jl throws an error when
-the coefficients are not finite.
+The second solve starts from the solution of the first. Leave `A` aliased, which is the default. A cache made with a copy of
+the operator would not see the update. `hierarchy(cache.A)` gives `H` back.
 
-!!! warning
-    The retcode is not enough when the new coefficients leave the problem singular, with every side insulated and no
-    exchange, and the load does not balance. No solution exists then, but `KrylovJL_CG` judges by a residual it updates
-    along the way, which can vanish while the solution grows without bound, and it may report success. If your
-    coefficients can get there, check the residual of the solution as below, or use [`solve!`](@ref), which does and
-    throws a [`VoxelSolveError`](@ref).
+Check `sol.retcode`: it is `Success` only when the residual of `sol.u` itself meets the tolerance. New coefficients can leave
+the problem without a solution, with every side insulated, no exchange and a load that does not balance:
 
 ```@example updating
-using LinearAlgebra: norm
-
-norm(vec(load) - cache.A * sol.u) / norm(load)
+G = hierarchy([(DiffusionLaw(), [1], k)], h, zeros(nodes), ones(nodes))
+LinearSolve.solve(LinearProblem(linear_operator(G), vec(load)), MultigridCG(); maxiters = 100, verbose = false).retcode
 ```
+
+!!! warning
+    `KrylovJL_CG` with `Pl = VCycle(H)` follows an update in the same way, but its retcode is not enough in that case. It
+    judges by a residual that it updates along the way, in the norm of the preconditioner, and that one can vanish while the
+    solution grows without bound, so it may report success.
 
 ## Through `update_coefficients!`
 

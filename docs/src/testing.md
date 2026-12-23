@@ -6,7 +6,7 @@ variable.
 | Group | What it checks                                                                                             | Where it runs                      |
 |:----- |:---------------------------------------------------------------------------------------------------------- |:---------------------------------- |
 | Core  | Against direct solves of the assembled matrix, grid convergence, iteration counts, updates, LinearSolve.jl | CI, four threads                   |
-| QA    | Aqua.jl, ExplicitImports.jl and docstring coverage, with the CUDA extension loaded                         | CI                                 |
+| QA    | Aqua.jl, ExplicitImports.jl, JET.jl and docstring coverage, with the extensions loaded                     | CI                                 |
 | GPU   | The CUDA extension against the CPU path, in `Float64` and `Float32`                                        | By hand, on an NVIDIA GPU          |
 
 `Pkg.test()` runs Core. The others are selected by name:
