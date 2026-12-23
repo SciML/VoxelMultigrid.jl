@@ -33,6 +33,8 @@ u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)
 - `solve!` starts from `u`, and throws `VoxelSolveError` when it does not reach `tol`.
 - `solve!` runs Krylov.jl's conjugate gradients. The same solver works through LinearSolve.jl:
   `solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H))`.
+- `update_hierarchy!(H, [k_new])` changes the properties without building the levels again; the LinearSolve.jl operator and
+  preconditioner made from `H` follow.
 - `assemble` gives the same operator as a sparse matrix, for checks.
 - A new symmetric physics is a `CellLaw` with `nfields` and `law_energy`.
 
