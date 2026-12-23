@@ -20,7 +20,9 @@ n = 64; h = (1 / n, 1 / n, 1 / n)       # voxels per side, their sides
 k = [1 + 0.9 * sin(5i / n) for i in 1:n, j in 1:n, l in 1:n]                 # property per voxel
 nodes = (n + 1, n + 1, n + 1, 1)        # the last index is the field; elasticity has 3
 free = ones(nodes); free[1, :, :, :] .= 0                                    # 0 where the value is fixed at zero
-load = fill(1 / n^3, nodes) .* free; diag = zeros(nodes)                     # `diag` adds to the diagonal (films)
+w = [0.5; ones(n - 1); 0.5]             # a uniform source: half as much on a face node, a quarter on an edge
+load = [w[i] * w[j] * w[l] / n^3 for i in 1:n+1, j in 1:n+1, l in 1:n+1] .* free
+diag = zeros(nodes)                     # `diag` adds to the diagonal (films)
 
 H = hierarchy([(DiffusionLaw(), [1], k)], h, diag, free)
 u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)

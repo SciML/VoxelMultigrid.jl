@@ -14,7 +14,8 @@ nodes = (n .+ 1..., 3)                                      # displacements alon
 free = ones(nodes)
 free[1, :, :, :] .= 0
 load = zeros(nodes)
-load[end, :, :, 3] .= -1.0e-3 / ((n[2] + 1) * (n[3] + 1))   # a total force of -1e-3 along z
+w(m) = [0.5; ones(m - 1); 0.5]                              # share of a node along one axis
+load[end, :, :, 3] .= -1.0e-3 .* w(n[2]) .* w(n[3])' ./ (n[2] * n[3])   # a uniform pull, -1e-3 in total
 
 H = hierarchy([(ElasticLaw(0.3), [1, 2, 3], E)], h, zeros(nodes), free)
 u = zeros(nodes)

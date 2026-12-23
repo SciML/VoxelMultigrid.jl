@@ -1,7 +1,8 @@
 # Diffusion
 
 Steady heat conduction in a unit cube with an inclusion that conducts a hundred times better than its surroundings.
-The west face is held at zero temperature, the other faces are insulated and heat is produced uniformly.
+The west face is held at zero temperature, the other faces are insulated and heat is produced uniformly. A uniform
+source puts `h^3` on an interior node and a half, a quarter or an eighth of that on a face, edge or corner node.
 
 ```@example diffusion
 using VoxelMultigrid
@@ -14,7 +15,9 @@ k = [hypot(center(i) - 0.5, center(j) - 0.5, center(l) - 0.5) < 0.25 ? 100.0 : 1
 nodes = (n + 1, n + 1, n + 1, 1)
 free = ones(nodes)
 free[1, :, :, :] .= 0
-load = fill(1 / n^3, nodes) .* free
+w = [0.5; ones(n - 1); 0.5]                 # share of a node along one axis
+source = [w[i] * w[j] * w[l] / n^3 for i in 1:(n + 1), j in 1:(n + 1), l in 1:(n + 1), f in 1:1]
+load = source .* free
 
 H = hierarchy([(DiffusionLaw(), [1], k)], h, zeros(nodes), free)
 u = zeros(nodes)
@@ -48,8 +51,8 @@ west one. [`ExchangeLaw`](@ref) is the same thing spread over voxels, and severa
 
 ```@example diffusion
 film = zeros(nodes)
-film[end, :, :, :] .= 1 / n^2
+film[end, :, :, 1] .= [w[j] * w[l] / n^2 for j in 1:(n + 1), l in 1:(n + 1)]
 terms = [(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], fill(0.1, n, n, n))]
 v = zeros(nodes)
-solve!(v, fill(1 / n^3, nodes), hierarchy(terms, h, film, ones(nodes)); tol = 1.0e-8)
+solve!(v, source, hierarchy(terms, h, film, ones(nodes)); tol = 1.0e-8)
 ```
