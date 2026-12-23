@@ -1,0 +1,55 @@
+# Diffusion
+
+Steady heat conduction in a unit cube with an inclusion that conducts a hundred times better than its surroundings.
+The west face is held at zero temperature, the other faces are insulated and heat is produced uniformly.
+
+```@example diffusion
+using VoxelMultigrid
+
+n = 32
+h = (1 / n, 1 / n, 1 / n)
+center(i) = (i - 0.5) / n
+k = [hypot(center(i) - 0.5, center(j) - 0.5, center(l) - 0.5) < 0.25 ? 100.0 : 1.0 for i in 1:n, j in 1:n, l in 1:n]
+
+nodes = (n + 1, n + 1, n + 1, 1)
+free = ones(nodes)
+free[1, :, :, :] .= 0
+load = fill(1 / n^3, nodes) .* free
+
+H = hierarchy([(DiffusionLaw(), [1], k)], h, zeros(nodes), free)
+u = zeros(nodes)
+iterations = solve!(u, load, H; tol = 1.0e-8)
+```
+
+That is the number of conjugate gradient iterations. The temperature along the line from the held face to the
+opposite one, through the middle of the cube:
+
+```@example diffusion
+round.(u[1:4:end, n ÷ 2 + 1, n ÷ 2 + 1, 1]; digits = 3)
+```
+
+## Through LinearSolve.jl
+
+[`linear_operator`](@ref) and [`VCycle`](@ref) are the operator and the preconditioner of the same solve, for a
+SciML `LinearProblem` on flat vectors. LinearSolve.jl exports a `solve!` of its own, so import the names you need
+from it; after `using LinearSolve` the unqualified `solve!` is ambiguous.
+
+```@example diffusion
+using LinearSolve: LinearProblem, KrylovJL_CG, solve
+
+sol = solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-10, abstol = 0.0)
+maximum(abs, sol.u .- vec(u))
+```
+
+## Films and several laws
+
+`diag` carries exchange with a zero reference on single nodes, here a film on the east face in place of the held
+west one. [`ExchangeLaw`](@ref) is the same thing spread over voxels, and several laws add up:
+
+```@example diffusion
+film = zeros(nodes)
+film[end, :, :, :] .= 1 / n^2
+terms = [(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], fill(0.1, n, n, n))]
+v = zeros(nodes)
+solve!(v, fill(1 / n^3, nodes), hierarchy(terms, h, film, ones(nodes)); tol = 1.0e-8)
+```

@@ -1,0 +1,31 @@
+# VoxelMultigrid.jl
+
+Matrix-free geometric multigrid for large symmetric finite element problems on a box of equal voxels: diffusion,
+exchange (mass) terms and linear elasticity, with a different property in every voxel. Conjugate gradients with one
+V-cycle as preconditioner, on CPU threads or an NVIDIA GPU. No matrix is assembled except on the coarsest grid.
+
+## Installation
+
+The package is not in the General registry yet, so install it from its repository:
+
+```julia
+using Pkg
+Pkg.add(url = "https://github.com/SciML/VoxelMultigrid.jl")
+```
+
+## The problem a solve takes
+
+  - Unknowns live on the nodes of the grid, in a 4D array `u[i, j, k, f]` whose last index is the field: one for
+    diffusion, three displacements for elasticity.
+  - A property (conductivity, Young's modulus) lives on the voxels, in a 3D array with one node fewer per axis.
+  - `free` has the shape of `u` and is 0 where a value is fixed at zero, 1 elsewhere. Sides without a fixed value
+    carry no flux or load.
+  - `diag` has the shape of `u` and adds to the diagonal of the operator (films, springs to a reference).
+  - `load` has the shape of `u` and is the right-hand side.
+
+[`hierarchy`](@ref) builds the grid levels and [`solve!`](@ref) solves on them. Threads are Julia's: start it with
+`julia -t auto`. On a GPU, load CUDA.jl and pass the property, `diag`, `free`, `load` and `u` as `CuArray`s.
+
+Grid sizes need not be powers of two: each axis coarsens on its own while its voxel count is even. An odd number of
+voxels on every side leaves one grid, solved directly, so it only suits small problems. Shapes with strong random
+jumps in the property take more iterations and may not converge.

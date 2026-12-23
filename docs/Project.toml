@@ -1,0 +1,12 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+VoxelMultigrid = "b410b6b0-8c1d-4574-a0b7-b2c11e74bdc8"
+
+[sources]
+VoxelMultigrid = {path = ".."}
+
+[compat]
+Documenter = "1"
+LinearSolve = "5"
+VoxelMultigrid = "0.1"
