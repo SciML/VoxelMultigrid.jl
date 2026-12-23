@@ -57,7 +57,8 @@ end
         build() = hierarchy(terms, 1 ./ n, none, free)
         H = build(); arrays = map(l -> (l.diag, l.dinv, l.terms[1].k), H.levels); coarse = H.coarse; ks = (k,)
         update_hierarchy!(H, ks; diag = none)
-        @test (@allocated update_hierarchy!(H, ks; diag = none)) < 50_000 < 1_000_000 < @allocated build()
+        # what is left are the tasks of the threaded kernels
+        @test (@allocated update_hierarchy!(H, ks; diag = none)) < 20_000 + 10_000 * Threads.nthreads() < 1_000_000 < @allocated build()
         @test all(map((l, a) -> l.diag === a[1] && l.dinv === a[2] && l.terms[1].k === a[3], H.levels, arrays)) && H.coarse === coarse
     end
 end
@@ -115,6 +116,30 @@ end
     n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); build(k) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free)
     H = build(ones(Float32, n)); tiny = fill(1.0e-50, n)
     @test same_hierarchy(update_hierarchy!(H, [tiny]), build(tiny)) && H.levels[1].terms[1].k == tiny
+end
+
+@testset "values that the number type cannot hold" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); T = Float32; free = clamped(T, nodes); k = wave(T, n, 5); w = face(T, nodes, 2, 0.01)
+    H = hierarchy([(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, 1.0)]); before = deepcopy(H)
+    for lost in (1.0e-48, -1.0e-48, 1.0e40)
+        bad(size) = (x = ones(size); x[2, 3, 4] = lost; x)
+        @test_throws ArgumentError update_hierarchy!(H, (2k, bad(n)))
+        @test_throws ArgumentError update_hierarchy!(H, (2k, 2k); diag = bad(nodes))
+        @test_throws ArgumentError update_hierarchy!(H, (2k, 2k); shifts = [(bad(nodes), 1.0)])
+    end
+    @test_throws ArgumentError update_hierarchy!(H, (2k, 2k); shifts = [(w, big"1e-400")])
+    @test all(a.k == b.k for (l, m) in zip(H.levels, before.levels) for (a, b) in zip(l.terms, m.terms)) && H.shifts == before.shifts && H.coarse == before.coarse
+    fine = fill(0.1, n); fine[1] = 0; fine[2] = 1.0e-40; new = T.(fine)      # rounding, true zeros and subnormal numbers are no loss
+    @test same_hierarchy(update_hierarchy!(H, (fine, fine)), hierarchy([(DiffusionLaw(), [1], new), (ExchangeLaw(), [1], new)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, 1.0)]))
+end
+
+@testset "an update from the hierarchy's own arrays" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); a, b = wave(Float64, n, 5), wave(Float64, n, 2); v, w = face(Float64, nodes, 2, 0.01), face(Float64, nodes, 3, 0.02)
+    build(a, b, shifts) = hierarchy([(DiffusionLaw(), [1], a), (ExchangeLaw(), [1], b)], 1 ./ n, zeros(nodes), free; shifts)
+    H = build(a, b, [(v, 1.0), (w, 2.0)]); swapped = [(w, 2.0), (v, 1.0)]; s, t = H.levels[1].terms
+    @test same_hierarchy(update_hierarchy!(H, (t.k, s.k); shifts = reverse(H.shifts)), build(b, a, swapped)) && H.shifts == swapped
+    turned = PermutedDimsArray(s.k, (2, 1, 3)); new = copy(turned)
+    @test same_hierarchy(update_hierarchy!(H, (turned, view(s.k, :, :, :))), build(new, b, swapped))
 end
 
 @testset "rank-one weights without the axis of a single field" begin

@@ -198,20 +198,21 @@ building it again, and every [`linear_operator`](@ref) and [`VCycle`](@ref) made
   - `shifts`: the new rank-one terms `(w, g)`, as many as `H` was built with; `g = 0` switches one off.
 
 What is `nothing` stays as it is. The values are copied, so the arrays given here can be reused. The grid, the laws, the
-voxel sides and `free` cannot change. An array of the wrong size throws a `DimensionMismatch`; that, or a value that does
-not convert to the hierarchy's number type, leaves `H` as it was.
+voxel sides and `free` cannot change, nor can the number types: a value that would become zero or infinite in the one `H`
+stores throws an `ArgumentError`. An array of the wrong size throws a `DimensionMismatch`. After an error `H` is as it was.
 Values that are not finite are taken, and the solves that follow then fail.
 """
 function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = nothing)
     l = first(H.levels)     # first everything that can throw, then the changes
     if ks !== nothing
         length(ks) == length(l.terms) || throw(DimensionMismatch("$(length(ks)) properties for $(length(l.terms)) terms"))
-        ks = map((t, k) -> ready("property", t.k, k), l.terms, Tuple(ks))
+        ks = map((t, k) -> ready(H, "property", t.k, k), l.terms, Tuple(ks))
     end
-    diag === nothing || (diag = ready("diag", l.diag, diag))
+    diag === nothing || (diag = ready(H, "diag", l.diag, diag))
     if shifts !== nothing
         length(shifts) == length(H.shifts) || throw(DimensionMismatch("$(length(shifts)) shifts for a hierarchy with $(length(H.shifts))"))
-        shifts = [(ready("shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
+        any(((_, g),) -> is_lost(Float64, g), shifts) && throw(lost_error("shift", Float64))
+        shifts = [(ready(H, "shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
     end
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
@@ -220,13 +221,24 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
     end
     return refresh!(H)
 end
-"`new`, checked against the array `old` it is to replace, in a form whose `copyto!` cannot fail; converted here only when that is not sure."
-function ready(what, old, new)
+"`new`, checked against the array `old` of `H` it is to replace, in a form whose `copyto!` cannot fail; a copy only when one is needed."
+function ready(H, what, old, new)
     same = length(old) == length(new) && all(d -> size(old, d) == size(new, d), 1:max(ndims(old), ndims(new)))     # (9, 9, 9) is (9, 9, 9, 1)
     same || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
-    T = eltype(old)
-    return eltype(new) === T || old isa Array && eltype(new) <: Union{AbstractFloat, Integer, Rational} ? new : T.(new)
+    T, S = eltype(old), eltype(new)
+    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(x -> is_lost(T, x), new) || throw(lost_error(what, T))
+    old isa Array && S <: Union{AbstractFloat, Integer, Rational} || S === T || return T.(new)
+    return new !== old && is_stored(H, new) ? copy(new) : new     # another array may be written before this one is read
 end
+"Whether `x` becomes zero or infinite as a `T`. Rounding is no loss."
+is_lost(::Type{T}, x) where {T} = (y = T(x); iszero(y) != iszero(x) || isfinite(y) != isfinite(x))
+lost_error(what, T) = ArgumentError("$what has values that are zero or infinite in the hierarchy's $T; build a new hierarchy for them")
+"Whether `x` shares memory with coefficients that `H` stores."
+function is_stored(H::Hierarchy, x)
+    l = first(H.levels); y = unwrapped(x)
+    return Base.mightalias(l.diag, y) || any(t -> Base.mightalias(t.k, y), l.terms) || any(shift -> Base.mightalias(first(shift), y), H.shifts)
+end
+unwrapped(x) = (y = parent(x); y === x ? x : unwrapped(y))     # not every wrapper tells `mightalias` whose memory it uses; `PermutedDimsArray` does not
 
 "Recompute everything in `H` that depends on the coefficients of its finest level."
 function refresh!(H::Hierarchy)
