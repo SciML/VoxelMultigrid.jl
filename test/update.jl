@@ -72,6 +72,46 @@ end
     @test same_hierarchy(H, before)
 end
 
+@testset "a value that does not convert leaves the hierarchy alone" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); k = wave(Float64, n, 5); free = clamped(Float64, nodes); w = face(Float64, nodes, 2, 0.01)
+    terms(k, c) = [(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], c)]
+    H = hierarchy(terms(k, ones(Int, n)), 1 ./ n, zeros(nodes), free; shifts = [(w, 1.0)]); before = deepcopy(H)
+    @test same_hierarchy(update_hierarchy!(H, [2k, fill(0.5, n)]), hierarchy(terms(2k, fill(0.5, n)), 1 ./ n, zeros(nodes), free; shifts = [(w, 1.0)]))    # built with integers
+    update_hierarchy!(H, [k, ones(Int, n)]); @test same_hierarchy(H, before)
+    @test_throws InexactError update_hierarchy!(H, [2k, fill(1.0im, n)])
+    @test_throws InexactError update_hierarchy!(H, [2k, ones(n)]; diag = fill(1.0im, nodes))
+    @test_throws InexactError update_hierarchy!(H, [2k, ones(n)]; diag = ones(nodes), shifts = [(2w, 1.0im)])
+    @test_throws MethodError update_hierarchy!(H, [2k, Union{Missing, Float64}[missing for _ in CartesianIndices(n)]])
+    @test all(a.k == b.k for (l, m) in zip(H.levels, before.levels) for (a, b) in zip(l.terms, m.terms))
+    @test H.shifts == before.shifts && H.levels[1].diag == before.levels[1].diag && H.coarse == before.coarse
+end
+
+@testset "weak but held modes on the coarsest grid, $T" for T in (Float64, Float32)
+    # two fields that do not touch, one far weaker than the other
+    for c in (4.0e-13, 1.0e-20)
+        nodes = (2, 2, 2, 2); b = zeros(T, nodes); b[:, :, :, 2] .= 1; u = zeros(T, nodes); terms(c) = [(ExchangeLaw(), [1], ones(T, 1, 1, 1)), (ExchangeLaw(), [2], fill(T(c), 1, 1, 1))]
+        build(c) = hierarchy(terms(c), (1, 1, 1), zeros(T, nodes), ones(T, nodes))
+        for H in (build(c), update_hierarchy!(build(1), last.(terms(c))))
+            fill!(u, 0); @test solve!(u, b, H; tol = T == Float64 ? 1.0e-8 : 1.0e-4) <= 2
+            @test c .* u[:, :, :, 2] ≈ fill(T(8), 2, 2, 2) rtol = 1.0e-3        # a corner's share of a unit voxel is 1/8
+        end
+    end
+end
+
+@testset "a singular coarsest matrix gets its pseudo-inverse, $(nameof(typeof(law)))" for (law, F, modes) in ((DiffusionLaw(), 1, 1), (ElasticLaw(0.3), 3, 6))
+    n = (5, 3, 3); nodes = (n .+ 1..., F); terms = [(law, collect(1:F), wave(Float64, n, 2))]
+    A = Matrix(assemble(terms, 1 ./ n, zeros(nodes), ones(nodes))); V = eigen(Symmetric(A)); on = (modes + 1):size(A, 1)
+    @test hierarchy(terms, 1 ./ n, zeros(nodes), ones(nodes)).coarse ≈ V.vectors[:, on] * Diagonal(1 ./ V.values[on]) * V.vectors[:, on]' rtol = 1.0e-8
+end
+
+@testset "a stiff half held through a weak layer" begin
+    n = (5, 5, 5); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); b = load(Float64, nodes) .* free
+    for weak in (1.0e-6, 1.0e-9, 1.0e-11)
+        k = ones(n); k[3, :, :] .= weak; u = zeros(nodes)
+        @test solve!(u, b, hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free); tol = 1.0e-8) <= 10
+    end
+end
+
 @testset "update_coefficients! of the operator" begin
     n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); k = wave(Float64, n, 5); x = vec(load(Float64, nodes) .* free)
     build(k) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free)

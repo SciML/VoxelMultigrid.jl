@@ -161,7 +161,7 @@ The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hi
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     E = eltype(diag); levels = Any[]; steps = NTuple{3, Int}[]; top = Float64[]
-    ks = [similar(k) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
+    ks = [similar(k, eltype(k) <: AbstractFloat ? eltype(k) : E) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
     while true
         level_terms = map(terms, ks) do (law, fields, _), k
             K = first(element(law, h)); Ke = similar(diag, size(K)...); copyto!(Ke, E.(K))
@@ -195,19 +195,20 @@ building it again, and every [`linear_operator`](@ref) and [`VCycle`](@ref) made
   - `shifts`: the new rank-one terms `(w, g)`, as many as `H` was built with; `g = 0` switches one off.
 
 What is `nothing` stays as it is. The values are copied, so the arrays given here can be reused. The grid, the laws, the
-voxel sides and `free` cannot change. An array of the wrong size throws a `DimensionMismatch` and leaves `H` as it was.
+voxel sides and `free` cannot change. An array of the wrong size throws a `DimensionMismatch`; that, or a value that does
+not convert to the hierarchy's number type, leaves `H` as it was.
 Values that are not finite are taken, and the solves that follow then fail.
 """
 function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = nothing)
-    l = first(H.levels)
+    l = first(H.levels)     # first everything that can throw, then the changes
     if ks !== nothing
         length(ks) == length(l.terms) || throw(DimensionMismatch("$(length(ks)) properties for $(length(l.terms)) terms"))
-        foreach((t, k) -> check_size("property", t.k, k), l.terms, ks)
+        ks = map((t, k) -> ready("property", t.k, k), l.terms, Tuple(ks))
     end
-    diag === nothing || check_size("diag", l.diag, diag)
+    diag === nothing || (diag = ready("diag", l.diag, diag))
     if shifts !== nothing
         length(shifts) == length(H.shifts) || throw(DimensionMismatch("$(length(shifts)) shifts for a hierarchy with $(length(H.shifts))"))
-        foreach(((w, _), (new, _)) -> check_size("shift", w, new), H.shifts, shifts)
+        shifts = [(ready("shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
     end
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
@@ -216,7 +217,12 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
     end
     return refresh!(H)
 end
-check_size(what, old, new) = size(old) == size(new) || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
+"`new`, checked against the array `old` it is to replace, in a form whose `copyto!` cannot fail; converted here only when that is not sure."
+function ready(what, old, new)
+    size(old) == size(new) || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
+    T = eltype(old)
+    return eltype(new) === T || old isa Array && eltype(new) <: Union{AbstractFloat, Integer, Rational} ? new : T.(new)
+end
 
 "Recompute everything in `H` that depends on the coefficients of its finest level."
 function refresh!(H::Hierarchy)
@@ -258,18 +264,25 @@ function coarse_matrix!(H::Hierarchy)
     return A
 end
 """
-Inverse of the coarsest matrix on its free dofs, zero elsewhere, in `H.work.inverse`. A mode that no coarse dof holds is
-left to the finer grids. A matrix that is not finite gives an inverse of NaN, so that no solve can converge with it.
+Inverse of the coarsest matrix on its free dofs, zero elsewhere, in `H.work.inverse`; the pseudo-inverse if the matrix is
+singular, which leaves a mode that no coarse dof holds to the finer grids. A matrix that is not finite gives an inverse
+of NaN, so that no solve can converge with it. What is singular is judged with the diagonal scaled to one, so that a
+field or a region with small coefficients is not taken for a mode that nothing holds.
 """
 function invert_coarse!(H::Hierarchy)
     (; on, B, inverse) = H.work; A = coarse_matrix!(H)
     all(isfinite, A) || return fill!(inverse, NaN)
-    F = cholesky!(Symmetric(A); check = false); lo, hi = extrema(A[i, i] for i in axes(A, 1))
-    if issuccess(F) && lo > 1.0e-6 * hi     # a singular matrix leaves a last pivot of some 1e-7 from rounding
-        fill!(B, 0); B[diagind(B)] .= 1; ldiv!(F, B)
+    d = [A[i, i] > 0 ? 1 / sqrt(A[i, i]) : 1.0 for i in axes(A, 1)]
+    F = cholesky!(Symmetric(scale!(A, d)); check = false)
+    issuccess(F) && (fill!(B, 0); B[diagind(B)] .= 1; ldiv!(F, B))
+    # the trace bounds the inverse of the smallest eigenvalue: past 1e12, rounding may be all there is to it
+    if issuccess(F) && sum(@view B[diagind(B)]) < 1.0e12
+        scale!(B, d)
     else
-        V = eigen!(Symmetric(coarse_matrix!(H))); cut = 1.0e-10 * maximum(V.values)
-        V.vectors .*= (λ -> λ > cut ? 1 / sqrt(λ) : 0.0).(V.values')
+        V = eigen!(Symmetric(scale!(coarse_matrix!(H), d))); held = V.values .> COARSE_CUT * maximum(V.values)
+        Z = Matrix(qr!(d .* V.vectors[:, .!held]).Q)     # orthonormal, the modes that nothing holds
+        V.vectors .*= d .* ((λ, h) -> h ? 1 / sqrt(λ) : 0.0).(V.values, held)'
+        V.vectors .-= Z * (Z' * V.vectors)
         mul!(B, V.vectors, V.vectors')
     end
     fill!(inverse, 0)
@@ -278,6 +291,9 @@ function invert_coarse!(H::Hierarchy)
     end
     return inverse
 end
+"Eigenvalues of the scaled coarsest matrix below this part of the largest one are rounding."
+const COARSE_CUT = 1.0e-14
+scale!(A, d) = (A .*= d .* d'; A)
 
 "Chebyshev smoothing of degree `degree` for `A u = r` on the upper part `[top / 6, top]` of the spectrum of `D⁻¹A`; from zero when `zero_start`."
 function smooth!(l::Level, top, degree, zero_start)
