@@ -1,0 +1,146 @@
+using Test, LinearAlgebra, VoxelMultigrid
+import LinearSolve, SciMLOperators
+
+wave(T, n, a) = T[1 + 0.9 * sin(a * i / n[1]) * cos(4j / n[2]) * sin(3l / n[3] + a) for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
+load(T, nodes) = T[sin(i[1] + 2i[2] - i[3] + i[4]) for i in CartesianIndices(nodes)]
+clamped(T, nodes) = (free = ones(T, nodes); free[1, :, :, :] .= 0; free)
+face(T, nodes, i, value) = (w = zeros(T, nodes); w[i, :, :, :] .= value; w)
+
+"Every coefficient-dependent array of `H` agrees with the one in `G`, to rounding."
+function same_hierarchy(H, G)
+    close_to(a, b) = isapprox(a, b; rtol = 100eps(eltype(b)))
+    return length(H.levels) == length(G.levels) && close_to(H.coarse, G.coarse) && all(zip(H.levels, G.levels)) do (a, b)
+        close_to(a.diag, b.diag) && close_to(a.dinv, b.dinv) && all(close_to(s.k, t.k) for (s, t) in zip(a.terms, b.terms))
+    end
+end
+
+@testset "an updated hierarchy is a new one, $T, $n, $(nameof(typeof(law)))" for T in (Float64, Float32),
+        n in ((16, 16, 16), (12, 6, 10), (5, 3, 3)), (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3))
+
+    h = (0.1, 0.1, 0.12); nodes = (n .+ 1..., F); fields = collect(1:F); free = clamped(T, nodes)
+    terms(k, c) = F == 1 ? [(law, fields, k), (ExchangeLaw(), [1], c)] : [(law, fields, k)]
+    old = (wave(T, n, 5), fill(T(2), n)); new = (wave(T, n, 2) .* 30, fill(T(0.1), n))
+    film, w = face(T, nodes, n[1] + 1, 0.3), face(T, nodes, 2, 0.01)
+    H = hierarchy(terms(old...), h, zeros(T, nodes), free; shifts = [(face(T, nodes, 3, 0.02), 4.0)])
+    inputs = deepcopy((new, film, w))
+    @test update_hierarchy!(H, F == 1 ? new : new[1:1]; diag = film, shifts = [(w, 2.0)]) === H
+    G = hierarchy(terms(new...), h, film, free; shifts = [(w, 2.0)])
+    @test same_hierarchy(H, G)
+    b = load(T, nodes) .* free; tol = T == Float64 ? 1.0e-10 : 1.0e-5
+    u, v = zeros(T, nodes), zeros(T, nodes)
+    @test solve!(u, b, H; tol) == solve!(v, b, G; tol)
+    @test u ≈ v rtol = 100tol
+    # against a direct solve, which shares nothing with the levels
+    A = Matrix(assemble(terms(new...), h, film, free)); s = Float64.(vec(w .* free)); A .+= 2 .* s .* s'
+    @test vec(u) ≈ A \ Float64.(vec(b)) rtol = T == Float64 ? 1.0e-6 : 1.0e-2
+    # each coefficient alone, back to where it started, without touching the caller's arrays
+    update_hierarchy!(H, F == 1 ? old : old[1:1]); update_hierarchy!(H; diag = zeros(T, nodes)); update_hierarchy!(H; shifts = [(face(T, nodes, 3, 0.02), 4.0)])
+    @test same_hierarchy(H, hierarchy(terms(old...), h, zeros(T, nodes), free; shifts = [(face(T, nodes, 3, 0.02), 4.0)]))
+    @test (new, film, w) == inputs
+end
+
+@testset "singular coarse problem, $T, $n" for T in (Float64, Float32), n in ((16, 16, 16), (5, 5, 5), (9, 9, 9))
+    h = 1 ./ n; nodes = (n .+ 1..., 1); terms(k) = [(DiffusionLaw(), [1], k)]; all_free = ones(T, nodes); none = zeros(T, nodes)
+    b = zeros(T, nodes); b[1, 1, 1, 1] = 1; b[end, end, end, 1] = -1; tol = T == Float64 ? 1.0e-8 : 1.0e-4; k = wave(T, n, 3)
+    solution(H) = (u = zeros(T, nodes); solve!(u, b, H; tol); u .- sum(u) / length(u))
+    H = hierarchy(terms(ones(T, n)), h, none, all_free); G = hierarchy(terms(k), h, none, all_free)
+    @test solution(update_hierarchy!(H, [k])) ≈ solution(G) rtol = 100tol
+    # singular to held by a film and back: the inverse goes from the eigenvalue route to Cholesky and back
+    film = face(T, nodes, 1, 0.1)
+    update_hierarchy!(H; diag = film); @test same_hierarchy(H, hierarchy(terms(k), h, film, all_free))
+    @test solution(update_hierarchy!(H; diag = none)) ≈ solution(G) rtol = 100tol
+end
+
+@testset "an update does not build the levels again" begin
+    for (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3))
+        n = (32, 32, 32); nodes = (n .+ 1..., F); k = wave(Float64, n, 2); terms = [(law, collect(1:F), k)]; none = zeros(nodes); free = clamped(Float64, nodes)
+        build() = hierarchy(terms, 1 ./ n, none, free)
+        H = build(); arrays = map(l -> (l.diag, l.dinv, l.terms[1].k), H.levels); coarse = H.coarse; ks = (k,)
+        update_hierarchy!(H, ks; diag = none)
+        @test (@allocated update_hierarchy!(H, ks; diag = none)) < 50_000 < 1_000_000 < @allocated build()
+        @test all(map((l, a) -> l.diag === a[1] && l.dinv === a[2] && l.terms[1].k === a[3], H.levels, arrays)) && H.coarse === coarse
+    end
+end
+
+@testset "wrong sizes leave the hierarchy alone" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); k = wave(Float64, n, 5); free = clamped(Float64, nodes)
+    H = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free); before = deepcopy(H)
+    @test_throws DimensionMismatch update_hierarchy!(H, [k, k])
+    @test_throws DimensionMismatch update_hierarchy!(H, [ones(9, 8, 8)])
+    @test_throws DimensionMismatch update_hierarchy!(H, [2k]; diag = ones(8, 9, 9, 1))
+    @test_throws DimensionMismatch update_hierarchy!(H, [2k]; shifts = [(free, 1.0)])
+    @test same_hierarchy(H, before)
+end
+
+@testset "update_coefficients! of the operator" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); k = wave(Float64, n, 5); x = vec(load(Float64, nodes) .* free)
+    build(k) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free)
+    applied(k) = mul!(similar(x), build(k), x)
+    H = build(k); calls = Ref(0)
+    scale!(H, u, p, t) = (calls[] += 1; update_hierarchy!(H, (p.scale * (1 + t) .* k,)))
+    L = linear_operator(H; update_func! = scale!, p = (; scale = 1.0))
+    @test !SciMLOperators.isconstant(L) && SciMLOperators.islinear(L)
+    @test SciMLOperators.isconstant(linear_operator(H))
+    M = SciMLOperators.update_coefficients(L, nothing, (; scale = 3.0), 0.0)
+    @test M * x ≈ applied(3k) && L * x ≈ applied(k)                      # out of place: `L` is as it was
+    calls[] = 0; SciMLOperators.update_coefficients!(L, nothing, (; scale = 3.0), 1.0)
+    @test calls[] == 1 && L * x ≈ applied(6k) && same_hierarchy(H, build(6k))
+    y = similar(x); L(y, x, nothing, (; scale = 2.0), 0.0); @test y ≈ applied(2k)
+    S = 2.0 * L; SciMLOperators.update_coefficients!(S, nothing, (; scale = 5.0), 0.0)     # inside a composed operator
+    @test S * x ≈ applied(10k)
+end
+
+succeeded(sol) = LinearSolve.SciMLBase.successful_retcode(sol)
+# Krylov.jl throws on a preconditioner that gives NaN; that is a reported failure too.
+fails(solve) = try
+    !succeeded(solve())
+catch e
+    e isa ErrorException || rethrow()
+    true
+end
+
+@testset "one LinearSolve cache, $T" for T in (Float64, Float32)
+    n = (16, 16, 16); nodes = (n .+ 1..., 3); free = clamped(T, nodes); b = load(T, nodes) .* free; k = wave(T, n, 5)
+    build(k) = hierarchy([(ElasticLaw(0.3), [1, 2, 3], k)], 1 ./ n, zeros(T, nodes), free)
+    H = build(k); L = linear_operator(H; update_func! = (H, u, p, t) -> update_hierarchy!(H, (p,)), p = k)
+    reltol = T == Float64 ? 1.0e-10 : 1.0f-5; bound = 1000reltol
+    cache = LinearSolve.init(LinearSolve.LinearProblem(L, vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(H), reltol, abstol = zero(T))
+    reference(k) = (u = zeros(T, nodes); solve!(u, b, build(k); tol = reltol); vec(u))
+    first_solve = LinearSolve.solve!(cache); @test succeeded(first_solve) && isapprox(first_solve.u, reference(k); rtol = bound)
+    workspace = cache.cacheval
+    soft = [i <= 8 ? T(1.0e-3) : T(1) for i in 1:16, _ in 1:16, _ in 1:16]
+    for (new, update!) in ((soft, k -> SciMLOperators.update_coefficients!(cache.A, nothing, k, zero(T))), (T(7) .* k, k -> update_hierarchy!(H, (k,))))
+        update!(new); again = LinearSolve.solve!(cache)
+        fresh = build(new); once = LinearSolve.solve(LinearSolve.LinearProblem(linear_operator(fresh), vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(fresh), reltol, abstol = zero(T))
+        @test succeeded(again) && isapprox(again.u, reference(new); rtol = bound)
+        @test again.iters == once.iters                                  # so the preconditioner is the new one too
+        @test cache.cacheval === workspace
+    end
+    if T == Float64
+        solve_with(; kwargs...) = LinearSolve.solve(LinearSolve.LinearProblem(L, vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(H), abstol = 0.0, kwargs...)
+        loose, tight = solve_with(reltol = 1.0e-2), solve_with(reltol = 1.0e-10)
+        @test succeeded(loose) && succeeded(tight) && loose.iters < tight.iters
+        cut = solve_with(reltol = 1.0e-10, maxiters = 2)
+        @test !succeeded(cut) && cut.retcode == LinearSolve.SciMLBase.ReturnCode.MaxIters && cut.iters == 2
+        @test_throws VoxelSolveError solve!(zeros(nodes), b, H; tol = 1.0e-10, maxit = 2)
+    end
+    # a NaN property fails in both paths, and the next good update recovers
+    bad = copy(k); bad[3, 4, 5] = NaN; update_hierarchy!(H, (bad,))
+    @test_throws VoxelSolveError solve!(zeros(T, nodes), b, H)
+    @test fails(() -> LinearSolve.solve!(cache))
+    update_hierarchy!(H, (k,)); recovered = LinearSolve.solve!(cache)
+    @test succeeded(recovered) && isapprox(recovered.u, reference(k); rtol = bound)
+end
+
+@testset "a load that no solution balances is not a success" begin
+    n = (16, 16, 16); nodes = (n .+ 1..., 1); H = hierarchy([(DiffusionLaw(), [1], ones(n))], 1 ./ n, face(Float64, nodes, 1, 1.0), ones(nodes))
+    b = zeros(nodes); b[1, 1, 1, 1] = 2; b[end, end, end, 1] = -1
+    cache = LinearSolve.init(LinearSolve.LinearProblem(linear_operator(H), vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-8, abstol = 0.0, maxiters = 50)
+    @test succeeded(LinearSolve.solve!(cache))
+    update_hierarchy!(H; diag = zeros(nodes))        # now insulated on every side: singular
+    @test_throws VoxelSolveError solve!(zeros(nodes), b, H; tol = 1.0e-8, maxit = 50)
+    # `KrylovJL_CG` judges by a running residual, which can vanish here while the solution grows without bound; its
+    # retcode alone is then not enough, and the residual of the solution itself shows the failure
+    residual(sol) = norm(vec(b) - cache.A * sol.u) / norm(b)
+    @test fails(() -> LinearSolve.solve!(cache)) || residual(LinearSolve.solve!(cache)) > 1.0e-3
+end
