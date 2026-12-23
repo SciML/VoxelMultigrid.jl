@@ -1,0 +1,15 @@
+# Manual only until a GPU runner is confirmed for this repository: a pull request job
+# waiting on a runner that does not exist would never finish.
+name: "CUDA Tests"
+
+on:
+  workflow_dispatch:
+
+jobs:
+  cuda:
+    uses: "SciML/.github/.github/workflows/tests.yml@v1"
+    with:
+      group: "GPU"
+      runner: '["self-hosted", "gpu-v100"]'
+      timeout-minutes: 120
+    secrets: "inherit"
