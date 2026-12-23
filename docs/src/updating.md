@@ -54,8 +54,14 @@ the coefficients are not finite.
     The retcode is not enough when the new coefficients leave the problem singular, with every side insulated and no
     exchange, and the load does not balance. No solution exists then, but `KrylovJL_CG` judges by a residual it updates
     along the way, which can vanish while the solution grows without bound, and it may report success. If your
-    coefficients can get there, check `norm(load - A * sol.u)` yourself, or use [`solve!`](@ref), which does and throws
-    a [`VoxelSolveError`](@ref).
+    coefficients can get there, check the residual of the solution as below, or use [`solve!`](@ref), which does and
+    throws a [`VoxelSolveError`](@ref).
+
+```@example updating
+using LinearAlgebra: norm
+
+norm(vec(load) - cache.A * sol.u) / norm(load)
+```
 
 ## Through `update_coefficients!`
 
