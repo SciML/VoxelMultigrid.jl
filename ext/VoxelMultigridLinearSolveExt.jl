@@ -11,23 +11,26 @@ using Krylov: CgWorkspace
 struct MultigridCGAlgorithm <: LinearSolve.AbstractKrylovSubspaceMethod end
 VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
-workspace(H) = (x = vec(similar(H.levels[1].diag)); (; krylov = CgWorkspace(H, x), x, load = similar(x), left = similar(x)))
-LinearSolve.init_cacheval(::MultigridCGAlgorithm, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol, verbose, assumptions) = workspace(hierarchy(A))
+function workspace(H, b, u)
+    rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, promote_type(eltype(H), eltype(b), eltype(u)))
+    return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x))
+end
+LinearSolve.init_cacheval(::MultigridCGAlgorithm, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol, verbose, assumptions) = workspace(hierarchy(A), b, u)
 LinearSolve.update_tolerances_internal!(cache, ::MultigridCGAlgorithm, abstol, reltol) = nothing     # read at every solve
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgorithm; kwargs...)
     H = hierarchy(cache.A); (; abstol, reltol, maxiters, verbose) = cache
     if cache.isfresh
-        length(cache.cacheval.x) == size(H, 1) || (cache.cacheval = workspace(H))
+        length(cache.cacheval.x) == size(H, 1) || (cache.cacheval = workspace(H, cache.b, cache.u))
         cache.isfresh = false
     end
-    (; iterations, residual, converged, broke_down) = VoxelMultigrid.solve!(
+    (; iterations, residual, converged, failed) = VoxelMultigrid.solve!(
         cache.u, cache.b, H, cache.cacheval; abstol, reltol, maxiters, verbose = verbosity_to_int(verbose.KrylovJL_verbosity)
     )
     retcode = if converged
         ReturnCode.Success
-    elseif broke_down || !isfinite(residual)
-        @SciMLMessage(lazy"MultigridCG failed after $iterations iterations: the coefficients or `b` are not finite, or the operator is not positive semidefinite", verbose, :solver_failure)
+    elseif failed
+        @SciMLMessage(lazy"MultigridCG failed after $iterations iterations: the coefficients, `b` or the tolerance are not finite, or the operator is not positive semidefinite", verbose, :solver_failure)
         ReturnCode.Failure
     elseif iterations >= maxiters
         @SciMLMessage(lazy"MultigridCG reached the maximum of $iterations iterations at a residual norm of $residual", verbose, :max_iters)

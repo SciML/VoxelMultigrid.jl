@@ -119,11 +119,29 @@ end
     @test iszero(sol.u[free .== 0]); u = zeros(9, 9, 9, 1); solve!(u, reshape(b, 9, 9, 9, 1), H; tol = 1.0e-10); @test sol.u ≈ vec(u) rtol = 1.0e-8
 end
 
+@testset "a load, residual or tolerance that is not finite" begin
+    n = (8, 8, 8); nodes = (9, 9, 9, 1); L = linear_operator(diffusion(ones(n))); b = vec(clamped(Float64, nodes))
+    run(b; kwargs...) = solve(LinearProblem(L, b), MultigridCG(); verbose = false, kwargs...)
+    for value in (Inf, -Inf, NaN, floatmax()), tolerances in ((; reltol = 1.0e-8), (; reltol = 0.0, abstol = 1.0), (; reltol = 1.0e-8, abstol = 0.0))
+        bad = copy(b); bad[2:4] .= value       # on free dofs only, finite elsewhere; `norm` of the last overflows
+        @test run(bad; tolerances...).retcode == ReturnCode.Failure
+        @test_throws VoxelSolveError solve!(zeros(nodes), reshape(bad, nodes), hierarchy(L))
+    end
+    @test run(b; abstol = Inf).retcode == run(b; reltol = NaN).retcode == ReturnCode.Failure
+end
+
 @testset "number types of the load and the hierarchy differ" begin
+    # the identity in Float32, and a load and a guess that agree once rounded to it
+    H = hierarchy([(DiffusionLaw(), [1], zeros(Float32, 1, 1, 1))], (1, 1, 1), ones(Float32, 2, 2, 2, 1), ones(Float32, 2, 2, 2, 1))
+    b = fill(1 + 2.0^-26, 8); sol = solve(LinearProblem(linear_operator(H), b; u0 = ones(8)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0)
+    @test sol.retcode == ReturnCode.Success && norm(b - sol.u) <= 1.0e-10 * norm(b)
+    narrow = solve(LinearProblem(linear_operator(H), b; u0 = ones(Float32, 8)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0, verbose = false)
+    @test narrow.retcode == ReturnCode.Stalled && narrow.resid[] ≈ norm(b .- 1)      # Float32 cannot hold the solution
     n = (16, 16, 16); nodes = (17, 17, 17, 1)
-    for (T, S) in ((Float64, Float32), (Float32, Float64))
+    for (T, S, reltol) in ((Float64, Float32, 1.0e-4), (Float32, Float64, 1.0e-4), (Float32, Float64, 1.0e-10))
         L = linear_operator(diffusion(wave(T, n, 5))); b = vec(load(S, nodes) .* clamped(S, nodes))
-        sol = solve(LinearProblem(L, b), MultigridCG(); reltol = 1.0e-4, abstol = 0.0)
-        @test sol.retcode == ReturnCode.Success && eltype(sol.u) == S && left(L, T.(sol.u), T.(b)) <= 1.1e-4 * norm(b)
+        sol = solve(LinearProblem(L, b), MultigridCG(); reltol, abstol = 0.0)
+        wide = mul!(zeros(length(b)), L, Float64.(sol.u))
+        @test sol.retcode == ReturnCode.Success && eltype(sol.u) == S && norm(b - wide) <= reltol * norm(b) * (1 + 1.0e-6)
     end
 end

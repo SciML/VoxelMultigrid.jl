@@ -434,21 +434,25 @@ end
 
 # `solve!` for LinearSolve.jl: it reports a failure instead of throwing, stops at a residual norm of `abstol + reltol * norm(b)`,
 # judged on the `u` it returns, and runs in the storage of `work`. A `u` that is a worse guess than zero is not used.
+# `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
+# the corrections are found in that of `H`.
 function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
-    (; krylov, x, load, left) = work; free = vec(H.levels[1].free); T = eltype(u)
+    (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H)
     load .= vec(b) .* free; size_b = norm(load); target = abstol + reltol * size_b
     residual_norm() = (mul!(left, H, x); left .= load .- left; norm(left))
     x .= vec(u) .* free; residual = residual_norm()
     residual <= size_b || (fill!(x, 0); residual = residual_norm())
-    u .= x; iterations = 0; advancing = true; broke_down = false
+    u .= x; iterations = 0; advancing = isfinite(target); broke_down = false
     while advancing && isfinite(residual) && residual > target && iterations < maxiters
-        count, broke_down = correction!(krylov, left, H; target, itmax = maxiters - iterations, verbose)
+        rhs .= left; enough = max(target, 10eps(E) * residual)     # one run in `E` cannot reduce it further
+        count, broke_down = correction!(krylov, rhs, H; target = enough, itmax = maxiters - iterations, verbose)
         iterations += count; x .= T.(x .+ krylov.x)      # rounded as `u` will be
         last_residual = residual; residual = residual_norm()
         residual < last_residual ? (u .= x) : (residual = last_residual)
         advancing = !broke_down && residual <= last_residual / 2      # the running residual can vanish without the true one
     end
-    return (; iterations, residual, converged = residual <= target, broke_down)
+    converged = isfinite(target) && residual <= target      # an infinite load has an infinite target
+    return (; iterations, residual, converged, failed = !converged && (broke_down || !isfinite(residual) || !isfinite(target)))
 end
 """
 Conjugate gradients on `A e = r` from zero, with `e` in `krylov.x`, until the running residual is at most `target`. Returns the
@@ -482,8 +486,10 @@ the solution before it, or from `u0`, unless zero is the better guess.
 `sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
 `abstol + reltol * norm(b)` in the Euclidean norm. It is `MaxIters` when `maxiters` ran out first, `Stalled` when the residual
 stopped falling, as in a problem without a solution or below what the number type can resolve, and `Failure` when the
-coefficients or `b` are not finite or the operator is not positive semidefinite. None of these throws. `sol.iters` is the
+coefficients, `b`, its norm or the tolerance are not finite or the operator is not positive semidefinite. None of these throws. `sol.iters` is the
 number of iterations and `sol.resid[]` the norm of the residual.
+
+When `b` or `u0` has a wider number type than the hierarchy, the residual is computed in the wider one.
 
 As in [`solve!`](@ref), fixed dofs of `sol.u` are zero, and the entries of `b` there take no part, in the norms either.
 """
