@@ -77,5 +77,7 @@ update_coefficients!(L, nothing, (; scale = 5.0), 0.0)
 isconstant(L), isconstant(linear_operator(H))
 ```
 
-Without an `update_func!` the operator counts as constant, like a `MatrixOperator` without one: `update_coefficients!` does
-nothing to it, and only a call of `update_hierarchy!` changes it.
+Without an `update_func!` the operator counts as constant, like a `MatrixOperator` without one: `update_coefficients!`
+leaves its coefficients alone, and only a call of `update_hierarchy!` changes them. SciMLOperators.jl still stores `u`,
+`p` and `t` in the operator, so they need the types given to `linear_operator`, by default `nothing` for `u` and `p`;
+parameters of another type throw a conversion error.

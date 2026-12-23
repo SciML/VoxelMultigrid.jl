@@ -58,7 +58,8 @@ end
         H = build(); arrays = map(l -> (l.diag, l.dinv, l.terms[1].k), H.levels); coarse = H.coarse; ks = (k,)
         update_hierarchy!(H, ks; diag = none)
         # what is left are the tasks of the threaded kernels
-        @test (@allocated update_hierarchy!(H, ks; diag = none)) < 20_000 + 10_000 * Threads.nthreads() < 1_000_000 < @allocated build()
+        @test (@allocated update_hierarchy!(H, ks; diag = none)) < 20_000 + 10_000 * Threads.nthreads()
+        @test (@allocated build()) > 1_000_000
         @test all(map((l, a) -> l.diag === a[1] && l.dinv === a[2] && l.terms[1].k === a[3], H.levels, arrays)) && H.coarse === coarse
     end
 end
@@ -133,6 +134,27 @@ end
     @test same_hierarchy(update_hierarchy!(H, (fine, fine)), hierarchy([(DiffusionLaw(), [1], new), (ExchangeLaw(), [1], new)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, 1.0)]))
 end
 
+@testset "a shift strength outside the range of the hierarchy" begin
+    T = Float32
+    for n in ((8, 8, 8), (5, 5, 5))     # with coarse grids and without
+        nodes = (n .+ 1..., 1); free = clamped(T, nodes); k = wave(T, n, 5); b = load(T, nodes) .* free; side = n[1] + 1
+        build(w, g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(face(T, nodes, side, w), g)])
+        solution(H) = (u = zeros(T, nodes); solve!(u, b, H; tol = 1.0e-5); u)
+        G = build(0.01, 1.0)
+        for (w, g) in ((1.0f-23, 1.0e42), (1.0f23, 1.0e-50))     # the same term `g w w'`
+            for H in (build(w, g), update_hierarchy!(build(0.01, 2.0); shifts = [(face(T, nodes, side, w), g)]))
+                @test same_hierarchy(H, G) && isapprox(solution(H), solution(G); rtol = 1.0f-3)
+            end
+        end
+    end
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(T, nodes); k = wave(T, n, 5); w = face(T, nodes, 9, 1)
+    build(g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, g)])
+    H = build(1.0); before = deepcopy(H)
+    @test_throws ArgumentError build(1.0e42)
+    @test_throws ArgumentError update_hierarchy!(H, (2k,); shifts = [(w, 1.0e42)])
+    @test same_hierarchy(H, before) && H.shifts == before.shifts
+end
+
 @testset "an update from the hierarchy's own arrays" begin
     n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); a, b = wave(Float64, n, 5), wave(Float64, n, 2); v, w = face(Float64, nodes, 2, 0.01), face(Float64, nodes, 3, 0.02)
     build(a, b, shifts) = hierarchy([(DiffusionLaw(), [1], a), (ExchangeLaw(), [1], b)], 1 ./ n, zeros(nodes), free; shifts)
@@ -169,6 +191,8 @@ end
     L = linear_operator(H; update_func! = scale!, p = (; scale = 1.0))
     @test !SciMLOperators.isconstant(L) && SciMLOperators.islinear(L)
     @test SciMLOperators.isconstant(linear_operator(H))
+    C = linear_operator(H, p = (; scale = 1.0)); SciMLOperators.update_coefficients!(C, nothing, (; scale = 3.0), 0.0)
+    @test C * x ≈ applied(k)                                             # no `update_func!`: nothing to update with
     M = SciMLOperators.update_coefficients(L, nothing, (; scale = 3.0), 0.0)
     @test M * x ≈ applied(3k) && L * x ≈ applied(k)                      # out of place: `L` is as it was
     calls[] = 0; SciMLOperators.update_coefficients!(L, nothing, (; scale = 3.0), 1.0)

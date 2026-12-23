@@ -199,7 +199,8 @@ building it again, and every [`linear_operator`](@ref) and [`VCycle`](@ref) made
 
 What is `nothing` stays as it is. The values are copied, so the arrays given here can be reused. The grid, the laws, the
 voxel sides and `free` cannot change, nor can the number types: a value that would become zero or infinite in the one `H`
-stores throws an `ArgumentError`. An array of the wrong size throws a `DimensionMismatch`. After an error `H` is as it was.
+stores throws an `ArgumentError`. So does a shift whose term on the coarse grids, `g w sum(w)`, is infinite there; `g`
+itself may be outside their range. An array of the wrong size throws a `DimensionMismatch`. After an error `H` is as it was.
 Values that are not finite are taken, and the solves that follow then fail.
 """
 function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = nothing)
@@ -213,6 +214,7 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
         length(shifts) == length(H.shifts) || throw(DimensionMismatch("$(length(shifts)) shifts for a hierarchy with $(length(H.shifts))"))
         any(((_, g),) -> is_lost(Float64, g), shifts) && throw(lost_error("shift", Float64))
         shifts = [(ready(H, "shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
+        isempty(H.steps) || any(shift -> is_exchange_lost(eltype(H), shift...), shifts) && throw(lost_error("shift", eltype(H)))
     end
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
@@ -233,6 +235,13 @@ end
 "Whether `x` becomes zero or infinite as a `T`. Rounding is no loss."
 is_lost(::Type{T}, x) where {T} = (y = T(x); iszero(y) != iszero(x) || isfinite(y) != isfinite(x))
 lost_error(what, T) = ArgumentError("$what has values that are zero or infinite in the hierarchy's $T; build a new hierarchy for them")
+"What the rank-one term `g w w'` adds to the diagonal of the coarse grids at a node of weight `w`; `total` is the sum of the weights."
+exchange(::Type{E}, g, w, total) where {E} = E(g * w * total)     # multiplied first: `g` alone may not fit in an `E`
+"Whether that becomes infinite in `E` for the largest weight."
+function is_exchange_lost(::Type{E}, w, g) where {E}
+    largest, total = maximum(abs, w), sum(w)
+    return all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
+end
 "Whether `x` shares memory with coefficients that `H` stores."
 function is_stored(H::Hierarchy, x)
     l = first(H.levels); y = unwrapped(x)
@@ -244,7 +253,7 @@ unwrapped(x) = (y = parent(x); y === x ? x : unwrapped(y))     # not every wrapp
 function refresh!(H::Hierarchy)
     l = first(H.levels); E = eltype(H); refresh_diagonal!(l); fine_diag = l.t; fill!(fine_diag, 0)
     for (w, g) in H.shifts
-        total = sum(w); @. fine_diag += E(g) * w * total     # the coarse grids see a rank-one term as an exchange
+        total = sum(w); @. fine_diag += exchange(E, g, w, total)     # the coarse grids see a rank-one term as an exchange
     end
     fine_diag .+= l.diag
     for (i, s) in enumerate(H.steps)
@@ -371,7 +380,9 @@ To drive the coefficients through SciMLOperators.jl, give `update_func!(H, u, p,
 of `update_hierarchy!(H, ...)`, with prototypes of the `u`, `p` and `t` it will get (later ones must have the same
 types). `update_coefficients!(L, u, p, t)` then updates `H`, and with it the preconditioner `VCycle(H)`, in place;
 `update_coefficients(L, u, p, t)` updates a copy of `H` and leaves `H` alone. `isconstant` is `false` for such an
-operator. Without `update_func!` it is `true`, as for a `MatrixOperator`: `update_coefficients!` changes nothing.
+operator. Without `update_func!` it is `true`, as for a `MatrixOperator`: `update_coefficients!` leaves the coefficients
+alone. It still stores `u`, `p` and `t` in the operator, so they need the types given here, by default `nothing` for `u`
+and `p`.
 """
 function linear_operator(H::Hierarchy; update_func! = nothing, u = nothing, p = nothing, t = nothing)
     x = vec(similar(H.levels[1].diag)); fill!(x, 0); apply_only(w, v, u, p, t) = mul!(w, H, v)
