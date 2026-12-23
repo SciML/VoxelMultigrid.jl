@@ -34,3 +34,16 @@ end
     @test gu ≈ u rtol = rtol
     @test abs(giterations - iterations) <= 2
 end
+
+@testset "an update on the GPU agrees with a new hierarchy, $T" for T in (Float64, Float32)
+    n = (24, 16, 10)
+    nodes = (n .+ 1..., 1)
+    free = ones(T, nodes)
+    free[1, :, :, :] .= 0
+    k = T[1 + i / n[1] + j / n[2] for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
+    build(k) = hierarchy([(DiffusionLaw(), [1], CuArray(k))], 1 ./ n, CuArray(zeros(T, nodes)), CuArray(free))
+    H = update_hierarchy!(build(ones(T, n)), [CuArray(k)])
+    G = build(k)
+    @test Array(H.coarse) ≈ Array(G.coarse)
+    @test all(Array(a.dinv) ≈ Array(b.dinv) for (a, b) in zip(H.levels, G.levels))
+end
