@@ -22,8 +22,8 @@ u = zeros(nodes)
 iterations = solve!(u, load, H; tol = 1.0e-8)
 ```
 
-The mean downward deflection of the free end:
+The deflection of the free end, averaged over its area with the same weights as the load:
 
 ```@example elasticity
-sum(u[end, :, :, 3]) / length(u[end, :, :, 3])
+sum(u[end, :, :, 3] .* w(n[2]) .* w(n[3])') / (n[2] * n[3])
 ```
