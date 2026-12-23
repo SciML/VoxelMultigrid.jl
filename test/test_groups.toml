@@ -5,7 +5,7 @@ versions = ["1.11", "1", "pre"]
 num_threads = 4 # the CPU kernels run on threads
 
 [QA]
-versions = ["1.11", "1"]
+versions = ["1"] # the CI matrix runs QA on "1" only, whatever is listed
 
 # Needs an NVIDIA GPU, so it has no CI matrix entry; .github/workflows/GPU.yml runs it by hand.
 [GPU]
