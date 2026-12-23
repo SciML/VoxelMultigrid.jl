@@ -1,0 +1,58 @@
+using Test, LinearAlgebra, VoxelMultigrid
+import LinearSolve
+
+free_except_west(nodes) = (free = ones(nodes); free[1, :, :, :] .= 0; free)
+wave(n) = [1 + 0.9 * sin(5i / n[1]) * cos(4j / n[2]) * sin(3l / n[3] + 1) for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
+load(nodes) = [sin(i[1] + 2i[2] - i[3] + i[4]) for i in CartesianIndices(nodes)]
+function against_direct(terms, h, diag, free; shifts = Tuple{typeof(diag), Float64}[], tol = 1.0e-11)
+    b = load(size(free)) .* free; u = zeros(size(free)); it = solve!(u, b, hierarchy(terms, h, diag, free; shifts); tol)
+    A = Matrix(assemble(terms, h, diag, free)); for (w, g) in shifts
+        A .+= g .* vec(w .* free) .* vec(w .* free)'
+    end
+    on = findall(vec(free) .> 0); x = Symmetric(A[on, on]) \ vec(b)[on]
+    return (norm(vec(u)[on] - x) / norm(x), it)
+end
+
+@testset "same answer as a direct solve" begin
+    h = (0.1, 0.1, 0.12)
+    for (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3)), n in ((8, 6, 4), (12, 5, 6), (16, 8, 2))
+        nodes = (n .+ 1..., F); k = [isodd(i + j ÷ 2) ? 1.0 : 1.0e-6 for i in 1:n[1], j in 1:n[2], l in 1:n[3]]; k[:, 1, :] .= 1
+        @test first(against_direct([(law, collect(1:F), k)], h, zeros(nodes), free_except_west(nodes))) < 1.0e-5
+    end
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); all_free = ones(nodes); k = wave(n)
+    @test first(against_direct([(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], fill(5.0, n))], h, zeros(nodes), all_free)) < 1.0e-8
+    film = zeros(nodes); film[end, :, :, :] .= 0.01; @test first(against_direct([(DiffusionLaw(), [1], k)], h, film, all_free)) < 1.0e-8
+    w = zeros(nodes); w[1, :, :, :] .= 1 / 81; @test first(against_direct([(DiffusionLaw(), [1], k)], h, zeros(nodes), all_free; shifts = [(w, 2.0)])) < 1.0e-7      # held by a rank-one term only
+end
+
+@testset "second-order convergence" begin
+    errors = map((8, 16, 32)) do n
+        nodes = (n + 1, n + 1, n + 1, 1); x(i) = (i - 1) / n; exact = [sin(pi * x(i)) * cos(pi * x(j)) * cos(2pi * x(l)) for i in 1:(n + 1), j in 1:(n + 1), l in 1:(n + 1), f in 1:1]
+        free = free_except_west(nodes); free[end, :, :, :] .= 0; mass = assemble([(ExchangeLaw(), [1], ones(n, n, n))], (1 / n, 1 / n, 1 / n), zeros(nodes), ones(nodes))
+        b = reshape(mass * vec(6pi^2 .* exact), nodes) .* free; u = zeros(nodes); solve!(u, b, hierarchy([(DiffusionLaw(), [1], ones(n, n, n))], (1 / n, 1 / n, 1 / n), zeros(nodes), free); tol = 1.0e-10); maximum(abs, u .- exact)
+    end
+    @test all(3.5 .< errors[1:2] ./ errors[2:3] .< 4.5)
+end
+
+@testset "iterations do not grow with the grid" begin
+    for (law, F, most) in ((DiffusionLaw(), 1, 8), (ElasticLaw(0.3), 3, 16))
+        its = map((16, 32, 64)) do n
+            nodes = (n + 1, n + 1, n + 1, F); free = free_except_west(nodes); solve!(zeros(nodes), free ./ n^3, hierarchy([(law, collect(1:F), wave((n, n, n)))], (1 / n, 1 / n, 1 / n), zeros(nodes), free); tol = 1.0e-8)
+        end
+        @test maximum(its) <= most && maximum(its) - minimum(its) <= 3
+    end
+end
+
+@testset "insulated on every side" begin
+    n = 16; nodes = (n + 1, n + 1, n + 1, 1); H = hierarchy([(DiffusionLaw(), [1], ones(n, n, n))], (1 / n, 1 / n, 1 / n), zeros(nodes), ones(nodes))
+    b = zeros(nodes); b[1, 1, 1, 1] = 1; b[end, end, end, 1] = -1; u = zeros(nodes); solve!(u, b, H; tol = 1.0e-8)
+    A = assemble([(DiffusionLaw(), [1], ones(n, n, n))], (1 / n, 1 / n, 1 / n), zeros(nodes), ones(nodes)); @test norm(A * vec(u) - vec(b)) < 1.0e-7
+    b[1, 1, 1, 1] = 2; @test_throws VoxelSolveError solve!(zeros(nodes), b, H; tol = 1.0e-8, maxit = 50)       # more goes in than comes out
+end
+
+@testset "through LinearSolve" begin
+    n = 16; nodes = (n + 1, n + 1, n + 1, 3); free = free_except_west(nodes); b = load(nodes) .* free
+    H = hierarchy([(ElasticLaw(0.3), [1, 2, 3], wave((n, n, n)))], (1 / n, 1 / n, 1 / n), zeros(nodes), free); u = zeros(nodes); solve!(u, b, H; tol = 1.0e-10)
+    s = LinearSolve.solve(LinearSolve.LinearProblem(linear_operator(H), vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-11, abstol = 0.0)
+    @test LinearSolve.SciMLBase.successful_retcode(s); @test s.u ≈ vec(u) rtol = 1.0e-8
+end

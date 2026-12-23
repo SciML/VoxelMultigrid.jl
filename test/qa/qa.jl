@@ -1,0 +1,14 @@
+using SciMLTesting: run_qa
+using Test, VoxelMultigrid
+using CUDA # loads the extension, so that it is checked too; no GPU is needed for that
+
+@test Base.get_extension(VoxelMultigrid, :VoxelMultigridCUDAExt) !== nothing
+
+# The extension adds the GPU method of the internal `run_kernel!`, and takes the kernel names from CUDA, its
+# trigger, although CUDACore owns them.
+run_qa(
+    VoxelMultigrid; ei_kwargs = (;
+        all_explicit_imports_via_owners = (; ignore = (Symbol("@cuda"), :CuArray, :blockDim, :blockIdx, :threadIdx)),
+        all_qualified_accesses_are_public = (; ignore = (:run_kernel!,)),
+    )
+)
