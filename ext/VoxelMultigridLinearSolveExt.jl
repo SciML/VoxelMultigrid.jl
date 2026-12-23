@@ -30,13 +30,13 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgori
     retcode = if converged
         ReturnCode.Success
     elseif failed
-        @SciMLMessage(lazy"MultigridCG failed after $iterations iterations: the coefficients, `b` or the tolerance are not finite, or the operator is not positive semidefinite", verbose, :solver_failure)
+        @SciMLMessage(lazy"MultigridCG failed after $iterations iterations: the coefficients, `b` or the tolerance are not finite, or conjugate gradients broke down. Is the operator positive semidefinite?", verbose, :solver_failure)
         ReturnCode.Failure
     elseif iterations >= maxiters
         @SciMLMessage(lazy"MultigridCG reached the maximum of $iterations iterations at a residual norm of $residual", verbose, :max_iters)
         ReturnCode.MaxIters
     else
-        @SciMLMessage(lazy"MultigridCG stalled at a residual norm of $residual after $iterations iterations. Is every field held somewhere, by a fixed value or an exchange?", verbose, :convergence_failure)
+        @SciMLMessage(lazy"MultigridCG stalled at a residual norm of $residual after $iterations iterations. Is every field held somewhere, by a fixed value or an exchange, and the operator positive semidefinite?", verbose, :convergence_failure)
         ReturnCode.Stalled
     end
     return SciMLBase.build_linear_solution(alg, cache.u, Ref(residual), cache; retcode, iters = iterations)

@@ -106,7 +106,7 @@ end
     n = (16, 16, 16); b = ones(17^3); run(L, b = b) = solve(LinearProblem(L, b), MultigridCG(); verbose = false, maxiters = 200)
     negative = run(linear_operator(diffusion(fill(-1.0, n)))); @test negative.retcode == ReturnCode.Failure && all(isfinite, negative.u)
     @test run(linear_operator(diffusion(fill(Inf, n)))).retcode == ReturnCode.Failure
-    L = linear_operator(diffusion(ones(n))); @test run(L, [NaN; b[2:end]]).retcode == ReturnCode.Failure
+    L = linear_operator(diffusion(ones(n))); @test run(L, [b[1]; NaN; b[3:end]]).retcode == ReturnCode.Failure
     @test_throws ArgumentError run(Matrix(1.0I, 17^3, 17^3))
     @test_throws ArgumentError run(2.0 * L)             # not the operator of the hierarchy
     @test_throws ArgumentError hierarchy(2.0 * L)
@@ -144,4 +144,68 @@ end
         wide = mul!(zeros(length(b)), L, Float64.(sol.u))
         @test sol.retcode == ReturnCode.Success && eltype(sol.u) == S && norm(b - wide) <= reltol * norm(b) * (1 + 1.0e-6)
     end
+end
+
+"One voxel without diffusion, so the operator is `diag` and the shifts."
+one_voxel(diag; free = one.(diag), shifts = Tuple{typeof(diag), Float64}[]) = hierarchy([(DiffusionLaw(), [1], zeros(eltype(diag), 1, 1, 1))], (1, 1, 1), diag, free; shifts)
+
+@testset "lengths that do not match" begin
+    L = linear_operator(diffusion(ones(8, 8, 8))); m = size(L, 1)
+    for b in ([1.0], ones(m - 1), ones(m + 1))
+        @test_throws DimensionMismatch solve(LinearProblem(L, b), MultigridCG())
+    end
+    @test_throws DimensionMismatch solve(LinearProblem(L, ones(m); u0 = [1.0]), MultigridCG())
+    @test solve(LinearProblem(L, ones(9, 9, 9, 1)), MultigridCG()).u == solve(LinearProblem(L, ones(m)), MultigridCG()).u
+end
+
+@testset "a rank-one term with weights on fixed dofs" begin
+    for n in ((1, 1, 1), (8, 8, 8)), T in (Float64, Float32)     # on one grid and on several
+        nodes = (n .+ 1..., 1); free = ones(T, nodes); free[1] = 0; w = ones(T, nodes); k = ones(T, n) .* (n[1] > 1); one_or_film = ones(T, nodes)
+        L = linear_operator(hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, one_or_film, free; shifts = [(w, 1.0)]))
+        A = Matrix(assemble([(DiffusionLaw(), [1], k)], 1 ./ n, one_or_film, free)); f = Float64.(vec(free)); A .+= f .* f'
+        reltol = T == Float64 ? 1.0e-10 : 1.0f-4; b = vec(free)
+        sol = solve(LinearProblem(L, b), MultigridCG(); reltol, abstol = zero(T))
+        @test sol.retcode == ReturnCode.Success && sol.iters < 20 && norm(A * sol.u - b) <= 1.1reltol * norm(b)
+        n == (1, 1, 1) && @test sol.u ≈ b ./ 8
+    end
+end
+
+@testset "loads and coefficients at the ends of the number range" begin
+    small = linear_operator(one_voxel(ones(Float32, 2, 2, 2, 1))); k = wave(Float32, (16, 16, 16), 5); free = clamped(Float32, (17, 17, 17, 1))
+    large(c) = linear_operator(diffusion(c .* k)); b = vec(load(Float64, (17, 17, 17, 1)) .* free)
+    for scale in (1.0e-300, 1.0e-25, 1.0e25, 1.0e300)
+        sol = solve(LinearProblem(small, fill(scale, 8)), MultigridCG(); reltol = 1.0e-8, abstol = 0.0); @test sol.retcode == ReturnCode.Success && sol.u ≈ fill(scale, 8)
+        sol = solve(LinearProblem(large(1), scale .* b), MultigridCG(); reltol = 1.0e-8, abstol = 0.0)
+        @test sol.retcode == ReturnCode.Success && norm(scale .* b - mul!(zero(b), large(1), sol.u)) <= 1.001e-8 * norm(scale .* b)
+    end
+    for scale in (1.0f-30, 1.0f-20, 1.0f20, 1.0f30)       # the load and the hierarchy both in Float32
+        @test solve(LinearProblem(large(1), scale .* Float32.(b)), MultigridCG(); reltol = 1.0f-4, abstol = 0.0f0).retcode == ReturnCode.Success
+        @test solve(LinearProblem(large(scale), Float32.(b)), MultigridCG(); reltol = 1.0f-4, abstol = 0.0f0).retcode == ReturnCode.Success
+    end
+end
+
+@testset "what is on fixed dofs is not read" begin
+    n = (8, 8, 8); L = linear_operator(diffusion(ones(n))); free = clamped(Float64, (9, 9, 9, 1)); b = vec(load(Float64, (9, 9, 9, 1))); fixed = findall(iszero, vec(free))
+    clean = solve(LinearProblem(L, b), MultigridCG(); reltol = 1.0e-10)
+    for value in (NaN, Inf, floatmax())
+        bad = copy(b); bad[fixed[2:3]] .= value; u0 = zero(b); u0[fixed[4]] = value
+        sol = solve(LinearProblem(L, bad; u0), MultigridCG(); reltol = 1.0e-10); @test sol.retcode == ReturnCode.Success && sol.u == clean.u
+    end
+end
+
+@testset "operators that are not positive semidefinite" begin
+    for L in linear_operator.((diffusion(fill(-1.0, 16, 16, 16)), diffusion(fill(-1.0, 3, 3, 3)), one_voxel(fill(-1.0, 2, 2, 2, 1)), one_voxel(reshape([1.0, -1, 1, -1, 1, -1, 1, -1], 2, 2, 2, 1))))
+        b = load(Float64, (size(L, 1), 1, 1, 1))[:]; sol = solve(LinearProblem(L, b), MultigridCG(); reltol = 1.0e-8, abstol = 0.0, maxiters = 100, verbose = false)
+        @test sol.retcode in (ReturnCode.Failure, ReturnCode.Stalled, ReturnCode.MaxIters) && all(isfinite, sol.u)
+    end
+end
+
+@testset "a guess with a large part that the operator does not see" begin
+    nodes = (17, 17, 17, 1); L = linear_operator(diffusion(ones(16, 16, 16); free = ones(nodes))); b = zeros(17^3); b[1] = 1; b[end] = -1
+    sol = solve(LinearProblem(L, b; u0 = fill(1.0e14, 17^3)), MultigridCG(); reltol = 1.0e-8, abstol = 0.0)
+    @test sol.retcode == ReturnCode.Success && left(L, sol.u, b) <= 1.0e-8 * norm(b)
+    # as a cache has it after a load without a solution
+    cache = init(LinearProblem(L, [2; b[2:end]]), MultigridCG(); reltol = 1.0e-8, abstol = 0.0, maxiters = 400, verbose = false)
+    @test LinearSolve.solve!(cache).retcode != ReturnCode.Success
+    cache.b = b; @test LinearSolve.solve!(cache).retcode == ReturnCode.Success && left(L, cache.u, b) <= 1.0e-8 * norm(b)
 end

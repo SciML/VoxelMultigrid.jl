@@ -437,31 +437,49 @@ end
 # `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
 # the corrections are found in that of `H`.
 function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
-    (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H)
-    load .= vec(b) .* free; size_b = norm(load); target = abstol + reltol * size_b
-    residual_norm() = (mul!(left, H, x); left .= load .- left; norm(left))
-    x .= vec(u) .* free; residual = residual_norm()
+    (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
+    length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
+    load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
+    residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
+    x .= only_free.(vec(u), free); residual = residual_norm()
     residual <= size_b || (fill!(x, 0); residual = residual_norm())
-    u .= x; iterations = 0; advancing = isfinite(target); broke_down = false
+    u .= x; iterations = 0; from_zero = iszero(x); advancing = isfinite(target); broke_down = false
     while advancing && isfinite(residual) && residual > target && iterations < maxiters
-        rhs .= left; enough = max(target, 10eps(E) * residual)     # one run in `E` cannot reduce it further
-        count, broke_down = correction!(krylov, rhs, H; target = enough, itmax = maxiters - iterations, verbose)
-        iterations += count; x .= T.(x .+ krylov.x)      # rounded as `u` will be
+        rhs .= left ./ residual      # of norm 1, so that no inner product leaves the range of `E`
+        enough = max(target / residual, 10eps(E))      # one run in `E` cannot reduce it further
+        count, broke_down = correction!(krylov, rhs, A; target = enough, itmax = maxiters - iterations, verbose)
+        iterations += count; x .= T.(x .+ residual .* krylov.x)      # rounded as `u` will be
         last_residual = residual; residual = residual_norm()
         residual < last_residual ? (u .= x) : (residual = last_residual)
         advancing = !broke_down && residual <= last_residual / 2      # the running residual can vanish without the true one
+        if !advancing && !from_zero && residual > target && iterations < maxiters
+            # a large part of the guess that `A` maps to zero may hide the solution behind its rounding
+            fill!(x, 0); u .= x; residual = residual_norm(); from_zero = advancing = true
+        end
     end
     converged = isfinite(target) && residual <= target      # an infinite load has an infinite target
     return (; iterations, residual, converged, failed = !converged && (broke_down || !isfinite(residual) || !isfinite(target)))
+end
+only_free(x, free) = ifelse(free > 0, x, zero(x))     # `x * free` would keep a NaN
+"The operator `H` on the free dofs alone: a rank-one term with weights on fixed dofs has rows there."
+struct OnFreeDofs{T <: Hierarchy}
+    H::T
+end
+Base.eltype(A::OnFreeDofs) = eltype(A.H)
+Base.size(A::OnFreeDofs, d...) = size(A.H, d...)
+function LinearAlgebra.mul!(y::AbstractVector, A::OnFreeDofs, x::AbstractVector)
+    mul!(y, A.H, x)
+    isempty(A.H.shifts) || (y .= only_free.(y, vec(A.H.levels[1].free)))
+    return y
 end
 """
 Conjugate gradients on `A e = r` from zero, with `e` in `krylov.x`, until the running residual is at most `target`. Returns the
 iterations and whether Krylov.jl gave up: it throws when the preconditioner is not finite or not positive definite.
 """
-function correction!(krylov, r, H; target, itmax, verbose)
+function correction!(krylov, r, A; target, itmax, verbose)
     none = zero(eltype(r)); count = Ref(0)
     try
-        cg!(krylov, H, r; M = VCycle(H), atol = none, rtol = none, itmax, verbose, callback = w -> (count[] += 1; norm(w.r) <= target))
+        cg!(krylov, A, r; M = VCycle(A.H), atol = none, rtol = none, itmax, verbose, callback = w -> (count[] += 1; norm(w.r) <= target))
     catch e
         e isa ErrorException || rethrow()
         return (count[], true)
@@ -484,10 +502,14 @@ With `init` and `solve!`, the cache follows [`update_hierarchy!`](@ref) and `upd
 the solution before it, or from `u0`, unless zero is the better guess.
 
 `sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
-`abstol + reltol * norm(b)` in the Euclidean norm. It is `MaxIters` when `maxiters` ran out first, `Stalled` when the residual
-stopped falling, as in a problem without a solution or below what the number type can resolve, and `Failure` when the
-coefficients, `b`, its norm or the tolerance are not finite or the operator is not positive semidefinite. None of these throws. `sol.iters` is the
-number of iterations and `sol.resid[]` the norm of the residual.
+`abstol + reltol * norm(b)` in the Euclidean norm. Otherwise it is
+
+  - `MaxIters`: `maxiters` ran out first;
+  - `Stalled`: the residual stopped falling, as in a problem without a solution or below what the number type can resolve;
+  - `Failure`: the coefficients, `b`, its norm or the tolerance are not finite, or conjugate gradients broke down.
+
+None of these throws. An operator that is not positive semidefinite is outside what conjugate gradients solve and can end in
+any of them. `sol.iters` is the number of iterations and `sol.resid[]` the norm of the residual.
 
 When `b` or `u0` has a wider number type than the hierarchy, the residual is computed in the wider one.
 
