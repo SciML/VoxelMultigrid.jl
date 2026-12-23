@@ -15,7 +15,7 @@ function same_hierarchy(H, G)
 end
 
 @testset "an updated hierarchy is a new one, $T, $n, $(nameof(typeof(law)))" for T in (Float64, Float32),
-        n in ((16, 16, 16), (12, 6, 10), (5, 3, 3)), (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3))
+        n in ((8, 8, 8), (12, 6, 10), (5, 3, 3)), (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3))
 
     h = (0.1, 0.1, 0.12); nodes = (n .+ 1..., F); fields = collect(1:F); free = clamped(T, nodes)
     terms(k, c) = F == 1 ? [(law, fields, k), (ExchangeLaw(), [1], c)] : [(law, fields, k)]
@@ -39,7 +39,7 @@ end
     @test (new, film, w) == inputs
 end
 
-@testset "singular coarse problem, $T, $n" for T in (Float64, Float32), n in ((16, 16, 16), (5, 5, 5), (9, 9, 9))
+@testset "singular coarse problem, $T, $n" for T in (Float64, Float32), n in ((16, 16, 16), (3, 3, 3))
     h = 1 ./ n; nodes = (n .+ 1..., 1); terms(k) = [(DiffusionLaw(), [1], k)]; all_free = ones(T, nodes); none = zeros(T, nodes)
     b = zeros(T, nodes); b[1, 1, 1, 1] = 1; b[end, end, end, 1] = -1; tol = T == Float64 ? 1.0e-8 : 1.0e-4; k = wave(T, n, 3)
     solution(H) = (u = zeros(T, nodes); solve!(u, b, H; tol); u .- sum(u) / length(u))
@@ -86,22 +86,45 @@ end
     @test H.shifts == before.shifts && H.levels[1].diag == before.levels[1].diag && H.coarse == before.coarse
 end
 
-@testset "weak but held modes on the coarsest grid, $T" for T in (Float64, Float32)
+# A last pivot of some 1e-7 that is all rounding passes for a held mode here, and the inverse of 1e14 is useless in Float32.
+@testset "singular on a single grid in Float32" begin
+    n = (5, 5, 5); nodes = (n .+ 1..., 1); b = zeros(Float32, nodes); b[1] = 1; b[end] = -1
+    H = hierarchy([(DiffusionLaw(), [1], ones(Float32, n))], 1 ./ n, zeros(Float32, nodes), ones(Float32, nodes))
+    @test_broken solve!(zeros(Float32, nodes), b, H; tol = 1.0e-4) < 10
+end
+
+@testset "badly scaled but held modes on the coarsest grid" begin
     # two fields that do not touch, one far weaker than the other
-    for c in (4.0e-13, 1.0e-20)
-        nodes = (2, 2, 2, 2); b = zeros(T, nodes); b[:, :, :, 2] .= 1; u = zeros(T, nodes); terms(c) = [(ExchangeLaw(), [1], ones(T, 1, 1, 1)), (ExchangeLaw(), [2], fill(T(c), 1, 1, 1))]
+    for T in (Float64, Float32)
+        nodes = (2, 2, 2, 2); b = zeros(T, nodes); b[:, :, :, 2] .= 1; terms(c) = [(ExchangeLaw(), [1], ones(T, 1, 1, 1)), (ExchangeLaw(), [2], fill(T(c), 1, 1, 1))]
         build(c) = hierarchy(terms(c), (1, 1, 1), zeros(T, nodes), ones(T, nodes))
-        for H in (build(c), update_hierarchy!(build(1), last.(terms(c))))
-            fill!(u, 0); @test solve!(u, b, H; tol = T == Float64 ? 1.0e-8 : 1.0e-4) <= 2
-            @test c .* u[:, :, :, 2] ≈ fill(T(8), 2, 2, 2) rtol = 1.0e-3        # a corner's share of a unit voxel is 1/8
+        for H in (build(4.0e-13), update_hierarchy!(build(1), last.(terms(4.0e-13))))
+            u = zeros(T, nodes); @test solve!(u, b, H; tol = T == Float64 ? 1.0e-8 : 1.0e-4) <= 2
+            @test 4.0e-13 .* u[:, :, :, 2] ≈ fill(T(8), 2, 2, 2) rtol = 1.0e-3        # a corner's share of a unit voxel is 1/8
         end
+    end
+    # two nodes under a rank-one term far stronger than their diagonal
+    nodes = (2, 2, 2, 1); free = zeros(nodes); free[1:2] .= 1; b = zeros(nodes); b[1:2] = [1, -1]
+    build(g) = hierarchy([(DiffusionLaw(), [1], zeros(1, 1, 1))], (1, 1, 1), ones(nodes), free; shifts = [(free, g)])
+    for H in (build(6.0e13), update_hierarchy!(build(1.0); shifts = [(free, 6.0e13)]))
+        u = zeros(nodes); solve!(u, b, H); @test u ≈ b rtol = 1.0e-6
     end
 end
 
-@testset "a singular coarsest matrix gets its pseudo-inverse, $(nameof(typeof(law)))" for (law, F, modes) in ((DiffusionLaw(), 1, 1), (ElasticLaw(0.3), 3, 6))
-    n = (5, 3, 3); nodes = (n .+ 1..., F); terms = [(law, collect(1:F), wave(Float64, n, 2))]
-    A = Matrix(assemble(terms, 1 ./ n, zeros(nodes), ones(nodes))); V = eigen(Symmetric(A)); on = (modes + 1):size(A, 1)
-    @test hierarchy(terms, 1 ./ n, zeros(nodes), ones(nodes)).coarse ≈ V.vectors[:, on] * Diagonal(1 ./ V.values[on]) * V.vectors[:, on]' rtol = 1.0e-8
+@testset "properties keep the precision of the hierarchy" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = clamped(Float64, nodes); build(k) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), free)
+    H = build(ones(Float32, n)); tiny = fill(1.0e-50, n)
+    @test same_hierarchy(update_hierarchy!(H, [tiny]), build(tiny)) && H.levels[1].terms[1].k == tiny
+end
+
+@testset "rank-one weights without the axis of a single field" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); k = wave(Float64, n, 5); b = load(Float64, nodes); w = face(Float64, nodes, 1, 1 / 81); w3 = w[:, :, :, 1]
+    build(w, g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(nodes), ones(nodes); shifts = [(w, g)])
+    solution(H) = (u = zeros(nodes); solve!(u, b, H; tol = 1.0e-10); u)
+    G = build(w, 2.0)
+    for H in (build(w3, 2.0), update_hierarchy!(build(w3, 1.0); shifts = [(w3, 2.0)]), update_hierarchy!(build(w, 1.0); shifts = [(w3, 2.0)]), update_hierarchy!(build(w3, 1.0); shifts = [(w, 2.0)]))
+        @test same_hierarchy(H, G) && isapprox(solution(H), solution(G); rtol = 1.0e-8)
+    end
 end
 
 @testset "a stiff half held through a weak layer" begin

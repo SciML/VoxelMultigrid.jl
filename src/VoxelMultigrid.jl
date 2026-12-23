@@ -3,7 +3,7 @@ Matrix-free geometric multigrid for symmetric finite element problems on a box o
 """
 module VoxelMultigrid
 
-using LinearAlgebra: LinearAlgebra, Symmetric, cholesky!, diagind, dot, eigen!, issuccess, ldiv!, mul!, norm, opnorm, qr!
+using LinearAlgebra: LinearAlgebra, LAPACK, Symmetric, cholesky!, diagind, dot, eigen!, issuccess, ldiv!, mul!, norm, opnorm
 using SparseArrays: SparseArrays, sparse, spdiagm
 using Krylov: cg
 using SciMLOperators: SciMLOperators, FunctionOperator

@@ -124,12 +124,11 @@ end
 "A symmetric rank-one term `g w w'` of the operator, as `(w, g)`."
 const Shift{A} = Tuple{A, Float64}
 
-"Host storage to invert the coarsest matrix in: its free dofs, their row numbers (0 when fixed), the matrix on them, its inverse and the full inverse."
+"Host storage to invert the coarsest matrix in: its free dofs, their row numbers (0 when fixed), the matrix on them and the full inverse."
 struct CoarseWork{E}
     on::Vector{Int}
     row::Vector{Int}
     A::Matrix{Float64}
-    B::Matrix{Float64}
     inverse::Matrix{E}    # the hierarchy's own `coarse` when that is on the host
 end
 
@@ -161,7 +160,7 @@ The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hi
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     E = eltype(diag); levels = Any[]; steps = NTuple{3, Int}[]; top = Float64[]
-    ks = [similar(k, eltype(k) <: AbstractFloat ? eltype(k) : E) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
+    ks = [similar(k, at_least(E, k)) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
     while true
         level_terms = map(terms, ks) do (law, fields, _), k
             K = first(element(law, h)); Ke = similar(diag, size(K)...); copyto!(Ke, E.(K))
@@ -178,10 +177,14 @@ function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     end
     mask = vec(Array(free)); on = findall(>(0), mask); row = zeros(Int, length(mask)); row[on] = eachindex(on)
     M = similar(diag, length(mask), length(mask)); inverse = M isa Matrix ? M : Matrix{E}(undef, size(M))
-    work = CoarseWork(on, row, zeros(length(on), length(on)), zeros(length(on), length(on)), inverse)
-    H = Hierarchy(Tuple(levels), steps, M, top, Shift{typeof(first(levels).diag)}[(similar(diag), g) for (_, g) in shifts], work)
+    work = CoarseWork(on, row, zeros(length(on), length(on)), inverse)
+    shifts = collect(shifts); own_shifts = [(similar(w, at_least(E, w)), Float64(g)) for (w, g) in shifts]
+    H = Hierarchy(Tuple(levels), steps, M, top, own_shifts, work)
     return update_hierarchy!(H, [k for (_, _, k) in terms]; diag, shifts)
 end
+
+"The number type to store the coefficients `x` in: that of the hierarchy, `E`, or a wider one that they come in."
+at_least(::Type{E}, x) where {E} = (T = promote_type(E, eltype(x)); isconcretetype(T) ? T : E)
 
 """
     update_hierarchy!(H, ks = nothing; diag = nothing, shifts = nothing) -> H
@@ -219,17 +222,19 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
 end
 "`new`, checked against the array `old` it is to replace, in a form whose `copyto!` cannot fail; converted here only when that is not sure."
 function ready(what, old, new)
-    size(old) == size(new) || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
+    same = length(old) == length(new) && all(d -> size(old, d) == size(new, d), 1:max(ndims(old), ndims(new)))     # (9, 9, 9) is (9, 9, 9, 1)
+    same || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
     T = eltype(old)
     return eltype(new) === T || old isa Array && eltype(new) <: Union{AbstractFloat, Integer, Rational} ? new : T.(new)
 end
 
 "Recompute everything in `H` that depends on the coefficients of its finest level."
 function refresh!(H::Hierarchy)
-    l = first(H.levels); E = eltype(H); refresh_diagonal!(l); fine_diag = l.t; fine_diag .= l.diag
+    l = first(H.levels); E = eltype(H); refresh_diagonal!(l); fine_diag = l.t; fill!(fine_diag, 0)
     for (w, g) in H.shifts
         total = sum(w); @. fine_diag += E(g) * w * total     # the coarse grids see a rank-one term as an exchange
     end
+    fine_diag .+= l.diag
     for (i, s) in enumerate(H.steps)
         fine, c = H.levels[i], H.levels[i + 1]
         foreach((tf, tc) -> run_kernel!(coarsen_cells!, tc.k, size(tc.k), tf.k, s), fine.terms, c.terms)
@@ -264,36 +269,25 @@ function coarse_matrix!(H::Hierarchy)
     return A
 end
 """
-Inverse of the coarsest matrix on its free dofs, zero elsewhere, in `H.work.inverse`; the pseudo-inverse if the matrix is
-singular, which leaves a mode that no coarse dof holds to the finer grids. A matrix that is not finite gives an inverse
-of NaN, so that no solve can converge with it. What is singular is judged with the diagonal scaled to one, so that a
-field or a region with small coefficients is not taken for a mode that nothing holds.
+Inverse of the coarsest matrix on its free dofs, zero elsewhere, in `H.work.inverse`. A mode that no coarse dof holds is
+left to the finer grids. A matrix that is not finite gives an inverse of NaN, so that no solve can converge with it.
 """
 function invert_coarse!(H::Hierarchy)
-    (; on, B, inverse) = H.work; A = coarse_matrix!(H)
+    (; on, inverse) = H.work; A = coarse_matrix!(H)
     all(isfinite, A) || return fill!(inverse, NaN)
-    d = [A[i, i] > 0 ? 1 / sqrt(A[i, i]) : 1.0 for i in axes(A, 1)]
-    F = cholesky!(Symmetric(scale!(A, d)); check = false)
-    issuccess(F) && (fill!(B, 0); B[diagind(B)] .= 1; ldiv!(F, B))
-    # the trace bounds the inverse of the smallest eigenvalue: past 1e12, rounding may be all there is to it
-    if issuccess(F) && sum(@view B[diagind(B)]) < 1.0e12
-        scale!(B, d)
+    F = cholesky!(Symmetric(A); check = false); lo, hi = extrema(@view A[diagind(A)])
+    if issuccess(F) && lo > 1.0e-7 * hi
+        LAPACK.potri!('U', A)     # `inv(F)` without its copy
+        for c in axes(A, 2), r in 1:(c - 1)
+            A[c, r] = A[r, c]
+        end
     else
-        V = eigen!(Symmetric(scale!(coarse_matrix!(H), d))); held = V.values .> COARSE_CUT * maximum(V.values)
-        Z = Matrix(qr!(d .* V.vectors[:, .!held]).Q)     # orthonormal, the modes that nothing holds
-        V.vectors .*= d .* ((λ, h) -> h ? 1 / sqrt(λ) : 0.0).(V.values, held)'
-        V.vectors .-= Z * (Z' * V.vectors)
-        mul!(B, V.vectors, V.vectors')
+        V = eigen!(Symmetric(coarse_matrix!(H))); cut = 1.0e-10 * maximum(V.values)
+        A = V.vectors * ((λ -> λ > cut ? 1 / λ : 0.0).(V.values) .* V.vectors')
     end
-    fill!(inverse, 0)
-    for (c, j) in enumerate(on), r in 1:c
-        inverse[on[r], j] = inverse[j, on[r]] = B[r, c]
-    end
+    fill!(inverse, 0); inverse[on, on] = A
     return inverse
 end
-"Eigenvalues of the scaled coarsest matrix below this part of the largest one are rounding."
-const COARSE_CUT = 1.0e-14
-scale!(A, d) = (A .*= d .* d'; A)
 
 "Chebyshev smoothing of degree `degree` for `A u = r` on the upper part `[top / 6, top]` of the spectrum of `D⁻¹A`; from zero when `zero_start`."
 function smooth!(l::Level, top, degree, zero_start)
@@ -422,7 +416,7 @@ The operator as a matrix, for tests and independent checks: rows and columns in 
 function assemble(terms, h, diag, free)
     I, J, V = Int[], Int[], Float64[]
     for (law, fields, k) in terms
-        each_entry(first(element(law, h)), fields, k, size(diag)[1:3]) do i, j, v
+        each_entry(first(element(law, h)), Tuple(fields), k, size(diag)[1:3]) do i, j, v
             push!(I, i); push!(J, j); push!(V, v)
         end
     end
