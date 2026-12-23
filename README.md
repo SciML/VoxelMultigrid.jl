@@ -1,0 +1,37 @@
+# VoxelMultigrid
+
+Matrix-free geometric multigrid for large symmetric finite element problems on a box of equal voxels: diffusion, exchange
+(mass) terms and linear elasticity, with a different property in every voxel. Conjugate gradients with one V-cycle as
+preconditioner, on CPU threads or an NVIDIA GPU. No matrix is assembled except on the coarsest grid.
+
+```julia
+using VoxelMultigrid                    # and `using CUDA` to run on CuArrays
+
+n = 64; h = (1 / n, 1 / n, 1 / n)       # voxels per side, their sides
+k = [1 + 0.9 * sin(5i / n) for i in 1:n, j in 1:n, l in 1:n]                 # property per voxel
+nodes = (n + 1, n + 1, n + 1, 1)        # the last index is the field; elasticity has 3
+free = ones(nodes); free[1, :, :, :] .= 0                                    # 0 where the value is fixed at zero
+load = fill(1 / n^3, nodes) .* free; diag = zeros(nodes)                     # `diag` adds to the diagonal (films)
+
+H = hierarchy([(DiffusionLaw(), [1], k)], h, diag, free)
+u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)
+```
+
+- For elasticity use `(ElasticLaw(0.3), [1, 2, 3], E)`; sides without a fixed value are load-free. Several laws add up.
+- On a GPU, make `k`, `diag`, `free`, `load` and `u` `CuArray`s.
+- `solve!` starts from `u`, and throws `VoxelSolveError` when it does not reach `tol`.
+- `solve!` runs Krylov.jl's conjugate gradients. The same solver works through LinearSolve.jl:
+  `solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H))`.
+- `assemble` gives the same operator as a sparse matrix, for checks.
+- A new symmetric physics is a `CellLaw` with `nfields` and `law_energy`.
+
+Grid sizes need not be powers of two: each axis coarsens on its own while its cell count is even. An odd number of voxels on
+every side leaves one grid, solved directly, so it only suits small problems. Shapes with strong random jumps in the
+property take more iterations and may not converge.
+
+## Related packages
+
+- [AlgebraicMultigrid.jl](https://github.com/JuliaLinearAlgebra/AlgebraicMultigrid.jl) works on any sparse matrix, not only box
+  grids. It needs the matrix assembled and runs on the CPU. For a small or an irregular problem, use it instead.
+- [GeometricMultigrid.jl](https://github.com/WaterLily-jl/GeometricMultigrid.jl) solves the scalar Poisson equation on box grids, with
+  a finite volume stencil.

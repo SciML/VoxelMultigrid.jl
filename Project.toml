@@ -1,0 +1,32 @@
+name = "VoxelMultigrid"
+uuid = "b410b6b0-8c1d-4574-a0b7-b2c11e74bdc8"
+version = "0.1.0"
+
+[deps]
+Krylov = "ba0b0d4f-ebba-5204-a429-3ac8c609bfb7"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
+SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
+
+[weakdeps]
+CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+
+[extensions]
+VoxelMultigridCUDAExt = "CUDA"
+
+[compat]
+CUDA = "6"
+Krylov = "0.10"
+LinearAlgebra = "1"
+LinearSolve = "5"
+SciMLOperators = "1"
+SparseArrays = "1"
+Test = "1"
+julia = "1.11"
+
+[extras]
+LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["LinearSolve", "Test"]
