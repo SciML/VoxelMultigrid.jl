@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="512" height="512">
+  <!-- A voxel cube whose three faces are three multigrid levels: 1, 2x2 and 4x4 cells.
+       Each face is drawn as a 30x30 square and sheared into place. -->
+  <g fill="#389826" transform="matrix(.866 .5 -.866 .5 32 2)">
+    <path d="M1 1h28v28H1z"/>
+  </g>
+  <g fill="#cb3c33" transform="matrix(.866 .5 0 1 6.02 17)">
+    <path d="M1 1h13v13H1zM16 1h13v13H16zM1 16h13v13H1zM16 16h13v13H16z"/>
+  </g>
+  <g fill="#9558b2" transform="matrix(.866 -.5 0 1 32 32)">
+    <path d="M1 1h6.1v6.1h-6.1zM8.3 1h6.1v6.1h-6.1zM15.6 1h6.1v6.1h-6.1zM22.9 1h6.1v6.1h-6.1z"/>
+    <path d="M1 8.3h6.1v6.1h-6.1zM8.3 8.3h6.1v6.1h-6.1zM15.6 8.3h6.1v6.1h-6.1zM22.9 8.3h6.1v6.1h-6.1z"/>
+    <path d="M1 15.6h6.1v6.1h-6.1zM8.3 15.6h6.1v6.1h-6.1zM15.6 15.6h6.1v6.1h-6.1zM22.9 15.6h6.1v6.1h-6.1z"/>
+    <path d="M1 22.9h6.1v6.1h-6.1zM8.3 22.9h6.1v6.1h-6.1zM15.6 22.9h6.1v6.1h-6.1zM22.9 22.9h6.1v6.1h-6.1z"/>
+  </g>
+</svg>

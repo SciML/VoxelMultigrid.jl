@@ -1,5 +1,7 @@
 # VoxelMultigrid
 
+<img src="docs/src/assets/logo.svg" alt="VoxelMultigrid.jl logo: a cube with 1, 2x2 and 4x4 cells on its faces" align="right" width="120">
+
 Matrix-free geometric multigrid for large symmetric finite element problems on a box of equal voxels: diffusion, exchange
 (mass) terms and linear elasticity, with a different property in every voxel. Conjugate gradients with one V-cycle as
 preconditioner, on CPU threads or an NVIDIA GPU. No matrix is assembled except on the coarsest grid.
