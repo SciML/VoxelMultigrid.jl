@@ -160,7 +160,7 @@ The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hi
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     E = eltype(diag); levels = Any[]; steps = NTuple{3, Int}[]; top = Float64[]
-    ks = [similar(k, at_least(E, k)) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
+    ks = [similar(k, at_least(E, k)) for (_, _, k) in terms]; dg = similar(diag); free = copy(convert(typeof(dg), free))
     while true
         level_terms = map(terms, ks) do (law, fields, _), k
             K = first(element(law, h)); Ke = similar(diag, size(K)...); copyto!(Ke, E.(K))
@@ -247,6 +247,7 @@ function is_stored(H::Hierarchy, x)
     l = first(H.levels); y = unwrapped(x)
     return Base.mightalias(l.diag, y) || any(t -> Base.mightalias(t.k, y), l.terms) || any(shift -> Base.mightalias(first(shift), y), H.shifts)
 end
+share_memory(x, y) = Base.mightalias(unwrapped(x), unwrapped(y))
 unwrapped(x) = (y = parent(x); y === x ? x : unwrapped(y))     # not every wrapper tells `mightalias` whose memory it uses; `PermutedDimsArray` does not
 
 "Recompute everything in `H` that depends on the coefficients of its finest level."
@@ -435,10 +436,11 @@ end
 # `solve!` for LinearSolve.jl: it reports a failure instead of throwing, stops at a residual norm of `abstol + reltol * norm(b)`,
 # judged on the `u` it returns, and runs in the storage of `work`. A `u` that is a worse guess than zero is not used.
 # `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
-# the corrections are found in that of `H`.
+# the corrections are found in that of `H`. It returns the `u` it wrote: a copy when `u` shares memory with `b`, which stays as it is.
 function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
-    (; krylov, x, load, left, rhs) = work; u = vec(u); free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
+    (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
     length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
+    solution = share_memory(u, b) ? deepcopy(u)::typeof(u) : u; u = vec(solution)     # `copy` would change the type of a view
     load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
     residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
     x .= only_free.(u, free); residual = residual_norm()
@@ -458,7 +460,7 @@ function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
         end
     end
     converged = isfinite(target) && residual <= target      # an infinite load has an infinite target
-    return (; iterations, residual, converged, failed = !converged && (broke_down || !isfinite(residual) || !isfinite(target)))
+    return (; u = solution, iterations, residual, converged, failed = !converged && (broke_down || !isfinite(residual) || !isfinite(target)))
 end
 only_free(x, free) = ifelse(free > 0, x, zero(x))     # `x * free` would keep a NaN
 "The operator `H` on the free dofs alone: a rank-one term with weights on fixed dofs has rows there."
@@ -493,14 +495,15 @@ end
 The solver of this package as an algorithm for LinearSolve.jl, available once that package is loaded: conjugate gradients
 preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
 needs no preconditioner, and does not use `Pl` and `Pr` when they are given. `b` and `u0` are real, flat or in the shape of the
-grid, and an `ArgumentError` is thrown for complex ones.
+grid, and an `ArgumentError` is thrown for complex ones. `u0` has a floating-point type.
 
 ```julia
 sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)
 ```
 
 With `init` and `solve!`, the cache follows [`update_hierarchy!`](@ref) and `update_coefficients!`, and each solve starts from
-the solution before it, or from `u0`, unless zero is the better guess.
+the solution before it, or from `u0`, unless zero is the better guess. It is written into `u0`, except when that shares memory
+with `b`: the cache then moves to a copy of `u0`, and `b` keeps its values.
 
 `sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
 `abstol + reltol * norm(b)` in the Euclidean norm. Otherwise it is

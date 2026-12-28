@@ -13,6 +13,7 @@ VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
 function workspace(H, b, u)
     W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"MultigridCG solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
+    float(eltype(u)) === eltype(u) || throw(ArgumentError(lazy"the solution is written into `u0`, which cannot hold it as $(eltype(u)): give `u0` a floating-point type"))
     rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
     return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x))
 end
@@ -25,9 +26,10 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgori
         length(cache.cacheval.x) == size(H, 1) || (cache.cacheval = workspace(H, cache.b, cache.u))
         cache.isfresh = false
     end
-    (; iterations, residual, converged, failed) = VoxelMultigrid.solve!(
+    (; u, iterations, residual, converged, failed) = VoxelMultigrid.solve!(
         cache.u, cache.b, H, cache.cacheval; abstol, reltol, maxiters, verbose = verbosity_to_int(verbose.KrylovJL_verbosity)
     )
+    cache.u = u
     retcode = if converged
         ReturnCode.Success
     elseif failed

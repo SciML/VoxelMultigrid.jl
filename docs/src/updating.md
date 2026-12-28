@@ -45,8 +45,9 @@ sol = LinearSolve.solve!(cache)
 sol.retcode, maximum(sol.u) / maximum(first_solve)
 ```
 
-The second solve starts from the solution of the first. Leave `A` aliased, which is the default. A cache made with a copy of
-the operator would not see the update. `hierarchy(cache.A)` gives `H` back.
+The second solve starts from the solution of the first. Leave `A` aliased, which is the default. A `copy` of the
+operator refers to the same hierarchy; a `deepcopy` has its own, which the update does not reach. `hierarchy(cache.A)`
+gives `H` back.
 
 Check `sol.retcode`: it is `Success` only when the residual of `sol.u` itself meets the tolerance. New coefficients can leave
 the problem without a solution, with every side insulated, no exchange and a load that does not balance:

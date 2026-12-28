@@ -169,6 +169,51 @@ end
     end
 end
 
+@testset "a guess that shares memory with the load, $name" for (name, share) in (
+        ("the same array", b -> (b, b)), ("a view", b -> (b, view(b, :))), ("both views", b -> (view(b, :), view(b, :))),
+        ("the shape of the grid", b -> (b, reshape(b, 2, 2, 2, 1))), ("a wrapper", b -> (b, PermutedDimsArray(reshape(b, 2, 2, 2, 1), (1, 2, 3, 4)))),
+    )
+    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))); b, u0 = share(ones(8)); cache = init(LinearProblem(L, b; u0), MultigridCG())
+    for _ in 1:2
+        sol = LinearSolve.solve!(cache); @test sol.retcode == ReturnCode.Success && vec(sol.u) ≈ fill(0.5, 8) && all(==(1), b)
+    end
+    cache.b .= 3; @test vec(LinearSolve.solve!(cache).u) ≈ fill(1.5, 8)          # the cache still follows its load
+end
+
+@testset "a solution as the next load" begin
+    cache = init(LinearProblem(linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))), ones(8)), MultigridCG())
+    b = LinearSolve.solve!(cache).u; cache.b = b; before = copy(b)
+    for _ in 1:2
+        @test LinearSolve.solve!(cache).u ≈ fill(0.25, 8) && cache.b === b && b == before
+    end
+end
+
+@testset "the hierarchy has its own `free`" begin
+    free = ones(2, 2, 2, 1); free[1] = 0; L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1); free)); b = ones(8)
+    for _ in 1:2         # the solution is written into `free`
+        @test solve(LinearProblem(L, b; u0 = vec(free)), MultigridCG()).u ≈ [0; fill(0.5, 7)]
+    end
+    @test hierarchy(L).levels[1].free[:] == [0; ones(7)]
+end
+
+# LinearSolve.jl converts an integer guess from some version on; before that it is rejected here.
+@testset "a guess of $T" for T in (Int, Bool)
+    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))); u = try
+        solve(LinearProblem(L, ones(8); u0 = zeros(T, 8)), MultigridCG()).u
+    catch err
+        err
+    end
+    @test u isa ArgumentError ? occursin("floating-point", u.msg) : u ≈ fill(0.5, 8)
+    @test_throws ArgumentError solve(LinearProblem(L, ones(8); u0 = zeros(Rational{Int}, 8)), MultigridCG())
+end
+
+@testset "copies of the operator" begin
+    H = one_voxel(fill(2.0, 2, 2, 2, 1)); L = linear_operator(H)
+    same, own = (init(LinearProblem(A, ones(8)), MultigridCG()) for A in (copy(L), deepcopy(L)))
+    update_hierarchy!(H; diag = fill(4.0, 2, 2, 2, 1))
+    @test LinearSolve.solve!(same).u ≈ fill(0.25, 8) && LinearSolve.solve!(own).u ≈ fill(0.5, 8)
+end
+
 # Before 0.10.10 Krylov.jl also stopped at a residual of `eps`, whatever the tolerance, in the norm of the preconditioner.
 @testset "strong coefficients make that norm small" begin
     nodes = (9, 9, 9, 1); w = zeros(Float32, nodes); w[1:2] .= 1; e = zeros(Float32, 9^3); e[1] = 1
