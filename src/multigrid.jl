@@ -436,11 +436,12 @@ end
 # `solve!` for LinearSolve.jl: it reports a failure instead of throwing, stops at a residual norm of `abstol + reltol * norm(b)`,
 # judged on the `u` it returns, and runs in the storage of `work`. A `u` that is a worse guess than zero is not used.
 # `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
-# the corrections are found in that of `H`. It returns the `u` it wrote: a copy when `u` shares memory with `b`, which stays as it is.
+# the corrections are found in that of `H`. It returns the `u` it wrote: a copy when `b` is made of
+# `u`, as when a solution is the next load.
 function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
     (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
     length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
-    solution = share_memory(u, b) ? deepcopy(u)::typeof(u) : u; u = vec(solution)     # `copy` would change the type of a view
+    solution = share_memory(u, b) ? copy(u) : u; u = vec(solution)
     load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
     residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
     x .= only_free.(u, free); residual = residual_norm()
@@ -495,15 +496,15 @@ end
 The solver of this package as an algorithm for LinearSolve.jl, available once that package is loaded: conjugate gradients
 preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
 needs no preconditioner, and does not use `Pl` and `Pr` when they are given. `b` and `u0` are real, flat or in the shape of the
-grid, and an `ArgumentError` is thrown for complex ones. `u0` has a floating-point type.
+grid, and an `ArgumentError` is thrown for complex ones.
 
 ```julia
 sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)
 ```
 
 With `init` and `solve!`, the cache follows [`update_hierarchy!`](@ref) and `update_coefficients!`, and each solve starts from
-the solution before it, or from `u0`, unless zero is the better guess. It is written into `u0`, except when that shares memory
-with `b`: the cache then moves to a copy of `u0`, and `b` keeps its values.
+the solution before it, or from `u0`, unless zero is the better guess. The cache owns its solution: it copies
+`u0`, or an array assigned to `cache.u`, and writes into neither of them, nor into `b`. The next solve overwrites `sol.u`.
 
 `sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
 `abstol + reltol * norm(b)` in the Euclidean norm. Otherwise it is

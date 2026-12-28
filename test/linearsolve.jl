@@ -169,15 +169,22 @@ end
     end
 end
 
-@testset "a guess that shares memory with the load, $name" for (name, share) in (
+@testset "arrays of the caller are not written into, $name" for (name, share) in (
         ("the same array", b -> (b, b)), ("a view", b -> (b, view(b, :))), ("both views", b -> (view(b, :), view(b, :))),
         ("the shape of the grid", b -> (b, reshape(b, 2, 2, 2, 1))), ("a wrapper", b -> (b, PermutedDimsArray(reshape(b, 2, 2, 2, 1), (1, 2, 3, 4)))),
+        ("a view of one number", b -> (b, view(zeros(1), ones(Int, 8)))),
     )
-    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))); b, u0 = share(ones(8)); cache = init(LinearProblem(L, b; u0), MultigridCG())
-    for _ in 1:2
-        sol = LinearSolve.solve!(cache); @test sol.retcode == ReturnCode.Success && vec(sol.u) ≈ fill(0.5, 8) && all(==(1), b)
+    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1)))
+    for kwargs in ((;), (; alias = false))
+        b, u0 = share(ones(8)); guess = copy(u0)
+        sol = solve(LinearProblem(L, b; u0), MultigridCG(); kwargs...); @test sol.retcode == ReturnCode.Success && vec(sol.u) ≈ fill(0.5, 8) && u0 == guess && all(==(1), b)
     end
-    cache.b .= 3; @test vec(LinearSolve.solve!(cache).u) ≈ fill(1.5, 8)          # the cache still follows its load
+    b, u0 = share(ones(8)); cache = init(LinearProblem(L, b; u0), MultigridCG()); own = cache.u; @test cache.A === L && cache.b === b
+    for _ in 1:2
+        sol = LinearSolve.solve!(cache); @test sol.retcode == ReturnCode.Success && vec(sol.u) ≈ fill(0.5, 8) && sol.u === cache.u === own && all(==(1), b)
+    end
+    given = fill!(similar(own), 7); cache.u = given; @test vec(LinearSolve.solve!(cache).u) ≈ fill(0.5, 8) && all(==(7), given)
+    own = cache.u; b .= 3; @test vec(LinearSolve.solve!(cache).u) ≈ fill(1.5, 8) && cache.u === own          # the cache still follows its load
 end
 
 @testset "a solution as the next load" begin
@@ -190,21 +197,13 @@ end
 
 @testset "the hierarchy has its own `free`" begin
     free = ones(2, 2, 2, 1); free[1] = 0; L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1); free)); b = ones(8)
-    for _ in 1:2         # the solution is written into `free`
-        @test solve(LinearProblem(L, b; u0 = vec(free)), MultigridCG()).u ≈ [0; fill(0.5, 7)]
-    end
-    @test hierarchy(L).levels[1].free[:] == [0; ones(7)]
+    free .= 0; @test solve(LinearProblem(L, b), MultigridCG()).u ≈ [0; fill(0.5, 7)]
 end
 
-# LinearSolve.jl converts an integer guess from some version on; before that it is rejected here.
-@testset "a guess of $T" for T in (Int, Bool)
-    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))); u = try
-        solve(LinearProblem(L, ones(8); u0 = zeros(T, 8)), MultigridCG()).u
-    catch err
-        err
-    end
-    @test u isa ArgumentError ? occursin("floating-point", u.msg) : u ≈ fill(0.5, 8)
-    @test_throws ArgumentError solve(LinearProblem(L, ones(8); u0 = zeros(Rational{Int}, 8)), MultigridCG())
+@testset "a guess of $T, a load of $S" for T in (Int, Bool, Rational{Int}), S in (Float64, Float32)
+    L = linear_operator(one_voxel(fill(S(2), 2, 2, 2, 1))); sol = solve(LinearProblem(L, ones(S, 8); u0 = zeros(T, 8)), MultigridCG())
+    @test sol.retcode == ReturnCode.Success && eltype(sol.u) == S && sol.u ≈ fill(0.5, 8)
+    @test_throws ArgumentError solve(LinearProblem(L, ones(Rational{Int}, 8)), MultigridCG(); reltol = 0, abstol = 0)
 end
 
 @testset "copies of the operator" begin

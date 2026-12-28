@@ -13,15 +13,25 @@ VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
 function workspace(H, b, u)
     W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"MultigridCG solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
-    float(eltype(u)) === eltype(u) || throw(ArgumentError(lazy"the solution is written into `u0`, which cannot hold it as $(eltype(u)): give `u0` a floating-point type"))
+    float(eltype(u)) === eltype(u) || throw(ArgumentError(lazy"the solution cannot be stored as $(eltype(u)): give the load or `u0` a floating-point type"))
     rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
-    return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x))
+    return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x), u)
+end
+# The cache gets an array of its own for the solution. `cache.u` keeps the type it has here, so a view or integers would stay.
+function SciMLBase.init(prob::LinearSolve.LinearProblem, alg::MultigridCGAlgorithm, args...; kwargs...)
+    (; u0, b) = prob
+    if u0 !== nothing
+        E = eltype(u0); own = similar(u0, float(E) === E ? E : float(promote_type(E, eltype(b)))); own .= u0
+        prob = SciMLBase.remake(prob; prob.A, b, u0 = own)     # it copies an `A` or `b` that it is not given
+    end
+    return invoke(SciMLBase.init, Tuple{LinearSolve.LinearProblem, LinearSolve.AbstractKrylovSubspaceMethod, typeof.(args)...}, prob, alg, args...; kwargs...)
 end
 LinearSolve.init_cacheval(::MultigridCGAlgorithm, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol, verbose, assumptions) = workspace(hierarchy(A), b, u)
 LinearSolve.update_tolerances_internal!(cache, ::MultigridCGAlgorithm, abstol, reltol) = nothing     # read at every solve
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgorithm; kwargs...)
     H = hierarchy(cache.A); (; abstol, reltol, maxiters, verbose) = cache
+    cache.u === cache.cacheval.u || (cache.u = copy(cache.u))     # assigned by the caller
     if cache.isfresh
         length(cache.cacheval.x) == size(H, 1) || (cache.cacheval = workspace(H, cache.b, cache.u))
         cache.isfresh = false
@@ -29,7 +39,7 @@ function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgori
     (; u, iterations, residual, converged, failed) = VoxelMultigrid.solve!(
         cache.u, cache.b, H, cache.cacheval; abstol, reltol, maxiters, verbose = verbosity_to_int(verbose.KrylovJL_verbosity)
     )
-    cache.u = u
+    cache.u = u; cache.cacheval = merge(cache.cacheval, (; u))
     retcode = if converged
         ReturnCode.Success
     elseif failed
