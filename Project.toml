@@ -20,7 +20,7 @@ VoxelMultigridLinearSolveExt = ["LinearSolve", "SciMLBase", "SciMLLogging"]
 
 [compat]
 CUDA = "6"
-Krylov = "0.10"
+Krylov = "0.10.10"
 LinearAlgebra = "1"
 LinearSolve = "5"
 SafeTestsets = "0.1, 1"

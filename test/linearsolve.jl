@@ -155,7 +155,26 @@ one_voxel(diag; free = one.(diag), shifts = Tuple{typeof(diag), Float64}[]) = hi
         @test_throws DimensionMismatch solve(LinearProblem(L, b), MultigridCG())
     end
     @test_throws DimensionMismatch solve(LinearProblem(L, ones(m); u0 = [1.0]), MultigridCG())
-    @test solve(LinearProblem(L, ones(9, 9, 9, 1)), MultigridCG()).u == solve(LinearProblem(L, ones(m)), MultigridCG()).u
+    flat = solve(LinearProblem(L, ones(m)), MultigridCG()); @test solve(LinearProblem(L, ones(9, 9, 9, 1)), MultigridCG()).u == flat.u
+    for b in (ones(m), ones(9, 9, 9, 1))         # a guess in the shape of the grid gives a solution in that shape
+        grid = solve(LinearProblem(L, b; u0 = zeros(9, 9, 9, 1)), MultigridCG())
+        @test grid.retcode == ReturnCode.Success && size(grid.u) == (9, 9, 9, 1) && vec(grid.u) == flat.u
+    end
+end
+
+@testset "complex numbers are rejected" begin
+    L = linear_operator(diffusion(ones(8, 8, 8))); b = ones(size(L, 1))
+    for (b, u0) in ((b .+ 1im, nothing), (complex(b), nothing), (b, complex(b)))
+        @test_throws ArgumentError solve(LinearProblem(L, b; u0), MultigridCG())
+    end
+end
+
+# Before 0.10.10 Krylov.jl also stopped at a residual of `eps`, whatever the tolerance, in the norm of the preconditioner.
+@testset "strong coefficients make that norm small" begin
+    nodes = (9, 9, 9, 1); w = zeros(Float32, nodes); w[1:2] .= 1; e = zeros(Float32, 9^3); e[1] = 1
+    H = hierarchy([(DiffusionLaw(), [1], zeros(Float32, 8, 8, 8))], 1 ./ (8, 8, 8), fill(1.0f20, nodes), ones(Float32, nodes); shifts = [(w, 1.0e21)])
+    sol = solve(LinearProblem(linear_operator(H), e), MultigridCG(); reltol = 1.0f-4, abstol = 0.0f0)
+    @test sol.retcode == ReturnCode.Success && isapprox(sol.u[1:2], [11, -10] ./ 21.0f20; rtol = 1.0e-3)
 end
 
 @testset "a rank-one term with weights on fixed dofs" begin

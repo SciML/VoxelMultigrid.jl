@@ -12,7 +12,8 @@ struct MultigridCGAlgorithm <: LinearSolve.AbstractKrylovSubspaceMethod end
 VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
 function workspace(H, b, u)
-    rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, promote_type(eltype(H), eltype(b), eltype(u)))
+    W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"MultigridCG solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
+    rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
     return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x))
 end
 LinearSolve.init_cacheval(::MultigridCGAlgorithm, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol, verbose, assumptions) = workspace(hierarchy(A), b, u)

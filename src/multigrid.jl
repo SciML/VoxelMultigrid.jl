@@ -437,11 +437,11 @@ end
 # `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
 # the corrections are found in that of `H`.
 function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
-    (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
+    (; krylov, x, load, left, rhs) = work; u = vec(u); free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
     length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
     load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
     residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
-    x .= only_free.(vec(u), free); residual = residual_norm()
+    x .= only_free.(u, free); residual = residual_norm()
     residual <= size_b || (fill!(x, 0); residual = residual_norm())
     u .= x; iterations = 0; from_zero = iszero(x); advancing = isfinite(target); broke_down = false
     while advancing && isfinite(residual) && residual > target && iterations < maxiters
@@ -492,7 +492,8 @@ end
 
 The solver of this package as an algorithm for LinearSolve.jl, available once that package is loaded: conjugate gradients
 preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
-needs no preconditioner, and does not use `Pl` and `Pr` when they are given.
+needs no preconditioner, and does not use `Pl` and `Pr` when they are given. `b` and `u0` are real, flat or in the shape of the
+grid, and an `ArgumentError` is thrown for complex ones.
 
 ```julia
 sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)
