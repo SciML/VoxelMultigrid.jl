@@ -442,8 +442,8 @@ function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
     (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
     length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
     solution = share_memory(u, b) ? copy(u) : u; u = vec(solution)
-    load .= only_free.(vec(b), free); size_b = norm(load)
-    target = widen(abstol) + widen(reltol) * widen(size_b)     # of a tiny load it would be rounded up
+    load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
+    target < floatmin(target) / eps(typeof(target)) && (target = zero(target))     # rounding near underflow is as large as the numbers: only zero counts
     residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
     x .= only_free.(u, free); residual = residual_norm()
     residual <= size_b || (fill!(x, 0); residual = residual_norm())
@@ -510,7 +510,8 @@ the solution before it, or from `u0`, unless zero is the better guess. The cache
 `u0`, or an array assigned to `cache.u`, and writes into neither of them, nor into `b`. The next solve overwrites `sol.u`.
 
 `sol.retcode` is `Success` only when the residual of `sol.u`, computed anew from the operator, is at most
-`abstol + reltol * norm(b)` in the Euclidean norm. Otherwise it is
+`abstol + reltol * norm(b)` in the Euclidean norm. A tolerance in the underflow range, below `floatmin / eps` of the number
+type of the residual, is only met exactly, by a residual of zero. Otherwise the retcode is
 
   - `MaxIters`: `maxiters` ran out first;
   - `Stalled`: the residual stopped falling, as in a problem without a solution or below what the number type can resolve;

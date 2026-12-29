@@ -260,20 +260,36 @@ end
 @testset "loads and coefficients at the ends of the number range" begin
     small = linear_operator(one_voxel(ones(Float32, 2, 2, 2, 1))); k = wave(Float32, (16, 16, 16), 5); free = clamped(Float32, (17, 17, 17, 1))
     large(c) = linear_operator(diffusion(c .* k)); b = vec(load(Float64, (17, 17, 17, 1)) .* free)
-    for scale in (1.0e-300, 1.0e-25, 1.0e25, 1.0e300)
+    for scale in (1.0e-280, 1.0e-25, 1.0e25, 1.0e300)
         sol = solve(LinearProblem(small, fill(scale, 8)), MultigridCG(); reltol = 1.0e-8, abstol = 0.0); @test sol.retcode == ReturnCode.Success && sol.u ≈ fill(scale, 8)
         sol = solve(LinearProblem(large(1), scale .* b), MultigridCG(); reltol = 1.0e-8, abstol = 0.0)
         @test sol.retcode == ReturnCode.Success && norm(scale .* b - mul!(zero(b), large(1), sol.u)) <= 1.001e-8 * norm(scale .* b)
     end
-    for scale in (1.0f-30, 1.0f-20, 1.0f20, 1.0f30)       # the load and the hierarchy both in Float32
+    # the tolerance is in the underflow range
+    sol = solve(LinearProblem(small, fill(1.0e-300, 8)), MultigridCG(); reltol = 1.0e-8, abstol = 0.0); @test sol.retcode == ReturnCode.Success && sol.u == fill(1.0e-300, 8)
+    @test solve(LinearProblem(large(1), 1.0e-300 .* b), MultigridCG(); reltol = 1.0e-8, abstol = 0.0, verbose = false).retcode == ReturnCode.Stalled
+    for scale in (1.0f-28, 1.0f-20, 1.0f20, 1.0f30)       # the load and the hierarchy both in Float32
         @test solve(LinearProblem(large(1), scale .* Float32.(b)), MultigridCG(); reltol = 1.0f-4, abstol = 0.0f0).retcode == ReturnCode.Success
         @test solve(LinearProblem(large(scale), Float32.(b)), MultigridCG(); reltol = 1.0f-4, abstol = 0.0f0).retcode == ReturnCode.Success
     end
 end
 
-@testset "the tolerance of a tiny load is not rounded up, $T" for T in (Float32, Float64)
-    L = linear_operator(one_voxel(ones(T, 2, 2, 2, 1))); b = zeros(T, 8); b[1] = 6000 * nextfloat(zero(T)); u0 = prevfloat.(b) .* (b .> 0)
-    sol = solve(LinearProblem(L, b; u0), MultigridCG(); reltol = T(1.0e-4), abstol = zero(T)); @test sol.retcode == ReturnCode.Success && sol.u == b
+@testset "tolerances in the underflow range are met exactly, $T" for T in (Float32, Float64)
+    L = linear_operator(one_voxel(ones(T, 2, 2, 2, 1))); unit = nextfloat(zero(T)); b = zeros(T, 8); b[1:2] .= 6000unit
+    below(n) = [b[1:n] .- unit; b[(n + 1):end]]          # `n` entries are off by the smallest number
+    # a target of 0.8 units, a residual of 1.4 units, and a tolerance of 0.6 units that LinearSolve.jl rounds to 1
+    for (n, reltol, abstol) in ((1, 1.0e-4, 0.0), (2, 0.0, unit), (1, 0.0, 0.6 * big(unit)))
+        sol = solve(LinearProblem(L, b; u0 = below(n)), MultigridCG(); reltol, abstol); @test sol.retcode == ReturnCode.Success && sol.u == b
+    end
+    cut = solve(LinearProblem(L, b; u0 = below(1)), MultigridCG(); reltol = 0.0, abstol = unit, maxiters = 0, verbose = false); @test cut.retcode == ReturnCode.MaxIters
+end
+
+@testset "the tolerance does not allocate" begin
+    function allocated(T)
+        cache = init(LinearProblem(linear_operator(one_voxel(ones(T, 2, 2, 2, 1))), ones(T, 8)), MultigridCG()); LinearSolve.solve!(cache)
+        return minimum(_ -> (@allocated LinearSolve.solve!(cache)), 1:5)          # no iterations
+    end
+    @test allocated(Float64) < allocated(Float32) + 100
 end
 
 @testset "what is on fixed dofs is not read" begin
