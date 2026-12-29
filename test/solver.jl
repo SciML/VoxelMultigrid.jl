@@ -115,3 +115,35 @@ end
     end
     @test_throws ArgumentError build(kept, 1.0e37)
 end
+
+@testset "fixed entries that the hierarchy's type cannot hold" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = free_except_west(nodes); fixed = findall(iszero, vec(free)); on = findall(!iszero, vec(free))
+    H = hierarchy([(DiffusionLaw(), [1], ones(Float32, n))], 1 ./ n, zeros(Float32, nodes), Float32.(free); shifts = [(Float32.(free), 1.0)])
+    r = vec(load(nodes)); masked = r .* vec(free); r[fixed] .= 1.0e40
+    for op! in ((y, x) -> mul!(y, H, x), (y, x) -> ldiv!(y, VCycle(H), x))
+        y = op!(similar(r), r); z = op!(similar(r), masked)
+        @test y[fixed] == r[fixed]
+        @test y[on] == z[on] && all(isfinite, y)
+    end
+    w = Float64.(free); w[1, :, :, :] .= 1.0e40; w[1, 1, 1, 1] = 1.0e-50
+    @test update_hierarchy!(H; shifts = [(w, 1.0)]).shifts[1][1] == Float32.(free)
+    w[2, 3, 4, 1] = 1.0e40
+    @test_throws ArgumentError update_hierarchy!(H; shifts = [(w, 1.0)])
+    @test H.shifts[1][1] == Float32.(free)
+end
+
+@testset "the overflow check of a shift sums as the refresh does" begin
+    T = Float32; n = (8, 8, 8); nodes = (n .+ 1..., 1); free = T.(free_except_west(nodes)); k = ones(T, n)
+    w = T.(1 .+ abs.(load(nodes)) ./ 3); kept = w .* free
+    build(g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, g)])
+    overflow = 2.0^128 - 2.0^103      # the least number that rounds to `Inf32`
+    largest = Float64(maximum(kept)); totals = Float64.((sum(kept), dot(w, free)))
+    for total in (totals..., sum(totals) / 2), nudge in (-1.0e-8, 1.0e-8)
+        g = overflow / (largest * total) * (1 + nudge)
+        if isfinite(T(g * largest * Float64(sum(kept))))
+            @test all(isfinite, build(g).levels[1].t)      # where `refresh!` adds the exchange to the diagonal
+        else
+            @test_throws ArgumentError build(g)
+        end
+    end
+end

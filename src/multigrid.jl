@@ -218,8 +218,9 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
     if shifts !== nothing
         length(shifts) == length(H.shifts) || throw(DimensionMismatch("$(length(shifts)) shifts for a hierarchy with $(length(H.shifts))"))
         any(((_, g),) -> is_lost(Float64, g), shifts) && throw(lost_error("shift", Float64))
-        shifts = [(ready(H, "shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
-        isempty(H.steps) || any(shift -> is_exchange_lost(eltype(H), shift..., l.free), shifts) && throw(lost_error("shift", eltype(H)))
+        shifts = [(ready(H, "shift", w, new, l.free), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
+        lost = ((old, _), (new, g)) -> is_exchange_lost(eltype(H), retained(l, old, new), g)
+        isempty(H.steps) || any(splat(lost), zip(H.shifts, shifts)) && throw(lost_error("shift", eltype(H)))
     end
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
@@ -229,12 +230,19 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
     end
     return refresh!(H)
 end
-"`new`, checked against the array `old` of `H` it is to replace, in a form whose `copyto!` cannot fail; a copy only when one is needed."
-function ready(H, what, old, new)
+"""
+`new`, checked against the array `old` of `H` it is to replace, in a form whose `copyto!` cannot fail; a copy only
+when one is needed. Values that are lost on the dofs that the mask `free` fixes are dropped, not refused.
+"""
+function ready(H, what, old, new, free = nothing)
     same = length(old) == length(new) && all(d -> size(old, d) == size(new, d), 1:max(ndims(old), ndims(new)))     # (9, 9, 9) is (9, 9, 9, 1)
     same || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
     T, S = eltype(old), eltype(new)
-    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(x -> is_lost(T, x), new) || throw(lost_error(what, T))
+    if !(S === T || S <: AbstractFloat && promote_type(S, T) === T) && any(x -> is_lost(T, x), new)
+        free === nothing && throw(lost_error(what, T))
+        new = ifelse.(free .> 0, new, zero(S))
+        any(x -> is_lost(T, x), new) && throw(lost_error(what, T))
+    end
     old isa Array && S <: Union{AbstractFloat, Integer, Rational} || S === T || return T.(new)
     return new !== old && is_stored(H, new) ? copy(new) : new     # another array may be written before this one is read
 end
@@ -243,13 +251,19 @@ is_lost(::Type{T}, x) where {T} = (y = T(x); iszero(y) != iszero(x) || isfinite(
 lost_error(what, T) = ArgumentError("$what has values that are zero or infinite in the hierarchy's $T; build a new hierarchy for them")
 "What the rank-one term `g w w'` adds to the diagonal of the coarse grids at a node of weight `w`; `total` is the sum of the weights."
 exchange(::Type{E}, g, w, total) where {E} = E(g * w * total)     # multiplied first: `g` alone may not fit in an `E`
-"Whether that becomes infinite in `E` for the largest weight on a free node, the only ones kept."
-function is_exchange_lost(::Type{E}, w, g, free) where {E}
-    lost(largest, total) = all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
-    largest, total = maximum(abs, w), dot(w, free)     # over all nodes, the largest is a bound that needs no copy
-    all(isfinite, (largest, total)) && !lost(largest, total) && return false
-    kept = ifelse.(free .> 0, w, zero(eltype(w)))
-    return lost(maximum(abs, kept), sum(kept))
+"""
+The weights `new` as `H` will keep them in the place of `old`, for `is_exchange_lost` to sum as `refresh!` does: in the
+work array `t` of the finest level `l` when the type is that of `old`.
+"""
+function retained(l::Level, old, new)
+    w = eltype(old) === eltype(l.t) ? l.t : similar(old)
+    w .= ifelse.(l.free .> 0, new, zero(eltype(old)))
+    return w
+end
+"Whether that becomes infinite in `E` for the largest weight."
+function is_exchange_lost(::Type{E}, w, g) where {E}
+    largest, total = maximum(abs, w), sum(w)
+    return all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
 end
 "Whether `x` shares memory with coefficients that `H` stores."
 function is_stored(H::Hierarchy, x)
@@ -425,8 +439,13 @@ end
 Base.eltype(P::VCycle) = eltype(P.H)
 Base.size(P::VCycle, d...) = size(P.H, d...)
 function LinearAlgebra.ldiv!(y::AbstractVector, P::VCycle, r::AbstractVector)
-    l = P.H.levels[1]; copyto!(l.r, r); l.r .*= l.free
-    u = vcycle!(P.H); y .= ifelse.(vec(l.free) .> 0, vec(u), r)
+    l = P.H.levels[1]; free = vec(l.free)
+    if promote_type(eltype(r), eltype(l.r)) === eltype(l.r)
+        copyto!(l.r, r); l.r .*= l.free
+    else    # mask before converting: a fixed entry need not fit the hierarchy's type
+        vec(l.r) .= ifelse.(free .> 0, r, zero(eltype(r)))
+    end
+    u = vcycle!(P.H); y .= ifelse.(free .> 0, vec(u), r)
     return y
 end
 LinearAlgebra.mul!(y::AbstractVector, P::VCycle, r::AbstractVector) = ldiv!(y, P, r)
