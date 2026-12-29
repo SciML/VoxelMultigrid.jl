@@ -6,6 +6,7 @@ pages = [
         "Changing coefficients" => "updating.md",
         "Jumps in the property" => "jumps.md",
     ],
+    "Benchmarks" => "benchmarks.md",
     "API" => "api.md",
     "Testing" => "testing.md",
 ]
