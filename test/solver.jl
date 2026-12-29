@@ -83,10 +83,10 @@ end
             @test stats.solved
             @test x ≈ vec(u) + (load - b) rtol = 1.0e-7
         end
-        # this reported success with other values on the free dofs when the operator read the fixed columns
-        sol = LinearSolve.solve(LinearSolve.LinearProblem(L, b; u0), LinearSolve.KrylovJL_GMRES(); reltol = 1.0e-10, abstol = 0.0)
-        @test LinearSolve.SciMLBase.successful_retcode(sol)
-        @test sol.u ≈ vec(u) rtol = 1.0e-7
+        # like `cg` above, this reported success with other values on the free dofs when the operator read the fixed columns
+        x, stats = Krylov.gmres(L, b, u0; atol = 0.0, rtol = 1.0e-10)
+        @test stats.solved
+        @test x ≈ vec(u) rtol = 1.0e-7
     end
 end
 
@@ -139,7 +139,9 @@ end
 
 @testset "the overflow check of a shift sums as the refresh does" begin
     T = Float32; n = (8, 8, 8); nodes = (n .+ 1..., 1); free = T.(free_except_west(nodes)); k = ones(T, n)
-    w = T.(1 .+ abs.(load(nodes)) ./ 3); kept = w .* free
+    # each small weight is three quarters of the last digit of the large one, so a sum in order rounds up at every step
+    w = fill(3 * T(2)^-25, nodes); w[2, 1, 1, 1] = 1; kept = w .* free
+    @test sum(kept) > dot(w, free)
     build(g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, g)])
     overflow = 2.0^128 - 2.0^103      # the least number that rounds to `Inf32`
     largest = Float64(maximum(kept)); totals = Float64.((sum(kept), dot(w, free)))
