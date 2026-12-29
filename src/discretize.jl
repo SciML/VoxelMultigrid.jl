@@ -28,8 +28,8 @@ struct VoxelSystem{T, L, F, D, S}
                 throw(ArgumentError("$law takes $(nfields(law)) different fields of the $(size(free, 4)) in `free`, got $fields"))
         end
         check_nodal("load", load, free)
+        load = copy(load); shifts = map(((w, g),) -> (copy(w), g), collect(shifts))     # an iterator may give its items only once
         foreach(((w, _),) -> check_nodal("shift weight", w, free), shifts)
-        load = copy(load); shifts = map(((w, g),) -> (copy(w), g), shifts)
         return new{typeof(terms), typeof(load), typeof(free), typeof(diag), typeof(shifts)}(terms, load, free, diag, shifts)
     end
 end
@@ -52,7 +52,7 @@ sol = solve(prob, MultigridCG())
 ```
 
 `prob` is a `LinearProblem(A, b, p)`, where `b` is `vec(load)` with zeros on the fixed nodes. `A` is the [`linear_operator`](@ref) of a new [`hierarchy`](@ref), which
-`hierarchy(A)` returns, and `p` is the tuple of the properties, one array per term. `update_coefficients!(A, u, p, t)`
+`hierarchy(A)` returns, and `p` is the tuple of the properties, one array per term. `update_coefficients!(A, nothing, p, t)`
 of SciMLOperators.jl puts new properties into that hierarchy. A `b` or shift weights
 given later, by `remake` or [`update_hierarchy!`](@ref), are not zeroed on the fixed nodes. Changing `p` alone, by `remake` or `reinit!`, does not.
 """

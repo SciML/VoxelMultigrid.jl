@@ -118,3 +118,10 @@ end
         @test_throws DimensionMismatch VoxelSystem(terms, free, free; shifts = [(wrong, 1.0)])
     end
 end
+
+@testset "shifts from a single-pass iterator" begin
+    free = ones(9, 9, 9, 1); terms = [(DiffusionLaw(), [1], ones(8, 8, 8))]
+    system = VoxelSystem(terms, free, free; shifts = Iterators.Stateful([(free, 1.0), (free, 2.0)]))
+    @test last.(system.shifts) == [1.0, 2.0]
+    @test length(hierarchy(discretize(system, VoxelDiscretization((8, 8, 8), (1, 1, 1))).A).shifts) == 2
+end
