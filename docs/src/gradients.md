@@ -46,3 +46,15 @@ accurate than the two solves. A solve that does not reach the tolerance, forward
 
 A gradient is one more solve plus one pass over the cells. Between the solve and the pullback the rule keeps `u` and a copy
 of each property array.
+Measured on 4 CPU threads of a shared 32-thread machine, at `reltol = 1.0e-8`, the best of 5 runs:
+
+| | diffusion, 64³ voxels (274 625 dofs) | elasticity, 32³ voxels (107 811 dofs) |
+|:--|--:|--:|
+| `voxel_solve` | 0.16 s, 4 iterations | 0.24 s, 9 iterations |
+| pullback | 0.17 s, 5 iterations | 0.28 s, 11 iterations |
+| allocated by the solve | 21 MiB | 8.5 MiB |
+| allocated by the pullback | 25 MiB | 9.6 MiB |
+| kept from the solve to the pullback | 4.1 MiB | 1.1 MiB |
+
+The pullback's solve starts from zero and has another right-hand side, so its iteration count is its own: the one here is
+for `ū = u`, and with `ū = b` it took as long as the solve.
