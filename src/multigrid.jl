@@ -322,6 +322,7 @@ left to the finer grids. A matrix that is not finite gives an inverse of NaN, so
 function invert_coarse!(H::Hierarchy)
     (; on, inverse) = H.work; A = coarse_matrix!(H)
     all(isfinite, A) || return fill!(inverse, NaN)
+    isempty(on) && return fill!(inverse, 0)     # every coarse node is fixed
     F = cholesky!(Symmetric(A); check = false); lo, hi = extrema(@view A[diagind(A)])
     if issuccess(F) && lo > 1.0e-7 * hi
         LAPACK.potri!('U', A)     # `inv(F)` without its copy

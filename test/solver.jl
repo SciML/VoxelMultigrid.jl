@@ -163,3 +163,10 @@ end
     work .= film; update_hierarchy!(H; shifts = [(w, 2.0), (work, 3.0)])
     @test first.(H.shifts) == [w, film .* free]
 end
+
+@testset "a coarse grid without free dofs" begin
+    n = (16, 16, 16); nodes = (n .+ 1..., 1); free = zeros(nodes); free[2, 2, 2, 1] = 1     # no coarse node lands on it
+    H = hierarchy([(DiffusionLaw(), [1], ones(n))], 1 ./ n, zeros(nodes), free)
+    u = zeros(nodes); solve!(u, free, H; tol = 1.0e-10)
+    @test vec(u) ≈ assemble([(DiffusionLaw(), [1], ones(n))], 1 ./ n, zeros(nodes), free) \ vec(free)
+end
