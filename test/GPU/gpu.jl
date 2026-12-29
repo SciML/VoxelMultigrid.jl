@@ -29,8 +29,8 @@ end
 # A film in `diag`, a rank-one term and, for diffusion, a second law, so that every term of the operator runs.
 function problem(to, T, law, F; a = 5, g = 2.0, weights = identity)
     nodes = (N .+ 1..., F)
-    terms = [(law, collect(1:F), to(wave(T, N, a)))]
-    F == 1 && push!(terms, (ExchangeLaw(), [1], to(fill(T(2), N))))
+    k = to(wave(T, N, a))
+    terms = F == 1 ? [(law, [1], k), (ExchangeLaw(), [1], to(fill(T(2), N)))] : [(law, collect(1:F), k)]
     return hierarchy(
         terms, (0.1, 0.1, 0.12), to(face(T, nodes, N[1] + 1, 0.3)), to(clamped(T, nodes));
         shifts = [(to(weights(face(T, nodes, 2, 0.01))), g)]
