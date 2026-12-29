@@ -30,4 +30,4 @@ Grid sizes need not be powers of two. Each level halves the even voxel counts ab
 up, an axis that was given with an odd count, unless its voxels are more than 1.5 times as long as those along another
 axis. The coarsest grid is inverted densely: once no even count is left, a grid of up to 9000 dofs stays as it is, which
 can take about a second and 1.3 GB, and a larger one is coarsened further by rounding up.
-Shapes with strong random jumps in the property take more iterations and may not converge.
+Strong jumps in the property can take many more iterations; see [the measured counts](@ref "Jumps in the property").
