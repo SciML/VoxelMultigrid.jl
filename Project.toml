@@ -10,23 +10,39 @@ SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [weakdeps]
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
+ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+SciMLBase = "0bca4576-84f4-4d90-8ffe-ffa030f20462"
+SciMLLogging = "a6db7da4-7206-11f0-1eab-35f2a5dbe1d1"
 
 [extensions]
 VoxelMultigridCUDAExt = "CUDA"
+VoxelMultigridChainRulesCoreExt = "ChainRulesCore"
+VoxelMultigridLinearSolveExt = ["LinearSolve", "SciMLBase", "SciMLLogging"]
 
 [compat]
 CUDA = "6"
-Krylov = "0.10"
+ChainRulesCore = "1.25"
+ChainRulesTestUtils = "1.13"
+Krylov = "0.10.10"
 LinearAlgebra = "1"
 LinearSolve = "5"
+SafeTestsets = "0.1, 1"
+SciMLBase = "3.32"
+SciMLLogging = "1.10.1, 2"
 SciMLOperators = "1"
+SciMLTesting = "2.10"
 SparseArrays = "1"
 Test = "1"
 julia = "1.11"
 
 [extras]
+ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
+ChainRulesTestUtils = "cdddcdb0-9152-4a09-a978-84456f9df70a"
 LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
+SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["LinearSolve", "Test"]
+test = ["ChainRulesCore", "ChainRulesTestUtils", "LinearSolve", "SafeTestsets", "SciMLTesting", "Test"]
