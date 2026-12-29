@@ -442,25 +442,26 @@ function solve!(u, b, H::Hierarchy, work; abstol, reltol, maxiters, verbose = 0)
     (; krylov, x, load, left, rhs) = work; free = vec(H.levels[1].free); T, E = eltype(u), eltype(H); A = OnFreeDofs(H)
     length(u) == length(b) == length(free) || throw(DimensionMismatch("solution of length $(length(u)) and load of length $(length(b)) for a hierarchy with $(length(free)) dofs"))
     solution = share_memory(u, b) ? copy(u) : u; u = vec(solution)
-    load .= only_free.(vec(b), free); size_b = norm(load); target = abstol + reltol * size_b
+    load .= only_free.(vec(b), free); size_b = norm(load)
+    target = widen(abstol) + widen(reltol) * widen(size_b)     # of a tiny load it would be rounded up
     residual_norm() = (mul!(left, A, x); left .= load .- left; norm(left))
     x .= only_free.(u, free); residual = residual_norm()
     residual <= size_b || (fill!(x, 0); residual = residual_norm())
-    u .= x; iterations = 0; from_zero = iszero(x); advancing = isfinite(target); broke_down = false
+    u .= x; best = residual; iterations = 0; from_zero = iszero(x); advancing = isfinite(target); broke_down = false
     while advancing && isfinite(residual) && residual > target && iterations < maxiters
         rhs .= left ./ residual      # of norm 1, so that no inner product leaves the range of `E`
-        enough = max(target / residual, 10eps(E))      # one run in `E` cannot reduce it further
+        enough = max(E(target / residual), 10eps(E))      # one run in `E` cannot reduce it further
         count, broke_down = correction!(krylov, rhs, A; target = enough, itmax = maxiters - iterations, verbose)
         iterations += count; x .= T.(x .+ residual .* krylov.x)      # rounded as `u` will be
         last_residual = residual; residual = residual_norm()
-        residual < last_residual ? (u .= x) : (residual = last_residual)
+        residual < best && (u .= x; best = residual)
         advancing = !broke_down && residual <= last_residual / 2      # the running residual can vanish without the true one
-        if !advancing && !from_zero && residual > target && iterations < maxiters
+        if !advancing && !from_zero && best > target && iterations < maxiters
             # a large part of the guess that `A` maps to zero may hide the solution behind its rounding
-            fill!(x, 0); u .= x; residual = residual_norm(); from_zero = advancing = true
+            fill!(x, 0); residual = residual_norm(); from_zero = advancing = true
         end
     end
-    converged = isfinite(target) && residual <= target      # an infinite load has an infinite target
+    residual = best; converged = isfinite(target) && residual <= target      # an infinite load has an infinite target
     return (; u = solution, iterations, residual, converged, failed = !converged && (broke_down || !isfinite(residual) || !isfinite(target)))
 end
 only_free(x, free) = ifelse(free > 0, x, zero(x))     # `x * free` would keep a NaN
@@ -497,7 +498,8 @@ The solver of this package as an algorithm for LinearSolve.jl, available once th
 preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
 needs no preconditioner, and does not use `Pl` and `Pr` when they are given. `b` and `u0` are real, flat or in the shape of the
 grid, and an `ArgumentError` is thrown for complex ones. Integers and rationals are converted to
-floating point, and a load assigned to `cache.b` to the number type of that array: `Success` is about the load so rounded.
+floating point. `Success` is about the load that the cache holds: LinearSolve.jl converts a load assigned to `cache.b` to the
+number type of that array, except that version 5.0.0 throws a `TypeError` for another type.
 
 ```julia
 sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)

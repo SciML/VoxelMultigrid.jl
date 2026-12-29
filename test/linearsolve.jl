@@ -271,6 +271,11 @@ end
     end
 end
 
+@testset "the tolerance of a tiny load is not rounded up, $T" for T in (Float32, Float64)
+    L = linear_operator(one_voxel(ones(T, 2, 2, 2, 1))); b = zeros(T, 8); b[1] = 6000 * nextfloat(zero(T)); u0 = prevfloat.(b) .* (b .> 0)
+    sol = solve(LinearProblem(L, b; u0), MultigridCG(); reltol = T(1.0e-4), abstol = zero(T)); @test sol.retcode == ReturnCode.Success && sol.u == b
+end
+
 @testset "what is on fixed dofs is not read" begin
     n = (8, 8, 8); L = linear_operator(diffusion(ones(n))); free = clamped(Float64, (9, 9, 9, 1)); b = vec(load(Float64, (9, 9, 9, 1))); fixed = findall(iszero, vec(free))
     clean = solve(LinearProblem(L, b), MultigridCG(); reltol = 1.0e-10)
@@ -289,6 +294,13 @@ end
     film = fill(1 / 512, 9, 9, 9, 1); film[1:4, :, :, :] .= -300 / 512; H = hierarchy([(DiffusionLaw(), [1], ones(8, 8, 8))], (1, 1, 1) ./ 8, film, one.(film))
     sol = solve(LinearProblem(linear_operator(H), sin.(1.7 .* (1:(9^3)))), MultigridCG(); reltol = 1.0e-12, abstol = 0.0, maxiters = 1, verbose = false)
     @test sol.retcode == ReturnCode.Failure && !iszero(sol.u) && sol.iters == 1
+end
+
+@testset "a second try from zero does not lose the better solution" begin
+    nodes = (9, 9, 9, 1); L = linear_operator(diffusion(ones(8, 8, 8); free = ones(nodes))); b = sin.(1.7 .* (1:(9^3)))          # not balanced
+    run(maxiters; kwargs...) = solve(LinearProblem(L, b; kwargs...), MultigridCG(); reltol = 1.0e-8, abstol = 0.0, maxiters, verbose = false)
+    stalled = run(400); tries = [run(maxiters; u0 = stalled.u) for maxiters in 1:80]          # some end early in the second try
+    @test all(sol -> sol.resid[] <= stalled.resid[], tries) && all(sol -> isapprox(sol.resid[], left(L, sol.u, b); rtol = 1.0e-6), tries)
 end
 
 @testset "a guess with a large part that the operator does not see" begin
