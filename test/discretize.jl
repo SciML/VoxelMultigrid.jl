@@ -45,7 +45,34 @@ end
     n = (8, 6, 4); nodes = (n .+ 1..., 1); free = ones(nodes); disc = VoxelDiscretization(n, (1, 1, 1))
     system(k; b = free, diag = zero(free)) = VoxelSystem([(DiffusionLaw(), [1], k)], b, free; diag)
     @test_throws DimensionMismatch discretize(system(ones(4, 6, 8)), disc)
-    @test_throws DimensionMismatch discretize(system(ones(n); b = ones(9)), disc)
+    @test_throws DimensionMismatch system(ones(n); b = ones(9))
     @test_throws DimensionMismatch discretize(system(ones(n); diag = ones(5, 7, 9, 1)), disc)
     @test_throws DimensionMismatch discretize(system(ones(4, 4, 4)), VoxelDiscretization((4, 4, 4), (1, 1, 1)))
+end
+
+@testset "term fields that the law or the mask does not have" begin
+    free = ones(5, 5, 5, 1); k = ones(4, 4, 4)
+    for (law, fields) in ((DiffusionLaw(), [2]), (DiffusionLaw(), [0]), (DiffusionLaw(), [1, 1]), (ElasticLaw(0.3), [1]), (ElasticLaw(0.3), [1, 2, 3]))
+        @test_throws ArgumentError VoxelSystem([(law, fields, k)], free, free)
+    end
+end
+
+@testset "the default diag of a $(eltype(mask)) mask is floating point" for mask in (trues(9, 9, 9, 1), ones(Bool, 9, 9, 9, 1), ones(Int, 9, 9, 9, 1))
+    mask[1, :, :, :] .= 0; n = (8, 8, 8); b = load(Float64, size(mask)) .* mask; terms = [(DiffusionLaw(), [1], wave(Float64, n, 5))]
+    prob = discretize(VoxelSystem(terms, b, mask), VoxelDiscretization(n, 1 ./ n))
+    @test eltype(prob.A) == Float64
+    sol = LinearSolve.solve(prob, MultigridCG(); reltol = 1.0e-10, abstol = 0.0)
+    u = zeros(size(mask)); solve!(u, b, hierarchy(terms, 1 ./ n, zeros(size(mask)), Float64.(mask)); tol = 1.0e-10)
+    @test succeeded(sol)
+    @test sol.u ≈ vec(u) rtol = 1.0e-8
+end
+
+@testset "the shape of the load" begin
+    free = ones(9, 7, 5, 1); terms = [(DiffusionLaw(), [1], ones(8, 6, 4))]; disc = VoxelDiscretization((8, 6, 4), (1, 1, 1))
+    for wrong in (ones(5, 7, 9, 1), ones(9, 35), ones(9, 7, 5, 1, 2))
+        @test_throws DimensionMismatch VoxelSystem(terms, wrong, free)
+    end
+    for right in (free, ones(9, 7, 5), ones(length(free)))
+        @test discretize(VoxelSystem(terms, right, free), disc).b == ones(length(free))
+    end
 end
