@@ -36,6 +36,8 @@ u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)
   `VCycle(H)` is a preconditioner for its other Krylov methods.
 - `update_hierarchy!(H, [k_new])` changes the properties without building the levels again; the LinearSolve.jl operator and
   preconditioner made from `H` follow.
+- `voxel_solve(H, [k], load)` is the solve with derivatives: with ChainRulesCore loaded, as by Zygote, it has a reverse
+  rule for the properties and the load.
 - `assemble` gives the same operator as a sparse matrix, for checks.
 - A new symmetric physics is a `CellLaw` with `nfields` and `law_energy`.
 

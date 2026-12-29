@@ -26,6 +26,7 @@ VoxelMultigrid.CellLaw
 hierarchy
 update_hierarchy!
 solve!
+voxel_solve
 VoxelSolveError
 ```
 

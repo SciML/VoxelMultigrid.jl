@@ -1,4 +1,5 @@
 [deps]
+ChainRulesCore = "d360d2e6-b24c-11e9-a2a3-2a2ae2dbcce4"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 JET = "c3a54625-cd67-489e-a8e7-0a5a0ff4e31b"
 LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
@@ -11,6 +12,7 @@ VoxelMultigrid = "b410b6b0-8c1d-4574-a0b7-b2c11e74bdc8"
 VoxelMultigrid = {path = "../.."}
 
 [compat]
+ChainRulesCore = "1.25"
 CUDA = "6"
 JET = "0.9, 0.10, 0.11, 0.12, 0.13"
 LinearSolve = "5.6"

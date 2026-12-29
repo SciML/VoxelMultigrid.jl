@@ -1,21 +1,15 @@
 # The solver as a LinearSolve.jl algorithm, through the interface its documentation gives under "Linear Solver Algorithm Interface".
 module VoxelMultigridLinearSolveExt
 
-using VoxelMultigrid: VoxelMultigrid, hierarchy
+using VoxelMultigrid: VoxelMultigrid, hierarchy, workspace
 using LinearSolve: LinearSolve
 using SciMLBase: SciMLBase, ReturnCode
 using SciMLLogging: @SciMLMessage, verbosity_to_int
-using Krylov: CgWorkspace
 
 # The supertype gives the traits: no concrete matrix, and `A` and `b` are aliased, so that the cache sees updates of the hierarchy.
 struct MultigridCGAlgorithm <: LinearSolve.AbstractKrylovSubspaceMethod end
 VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
-function workspace(H, b, u)
-    W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"MultigridCG solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
-    rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
-    return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x), u)
-end
 # The cache gets an array of its own for the solution. `cache.u` and `cache.b` keep the types they have here, so a view or integers
 # would stay.
 function SciMLBase.init(prob::LinearSolve.LinearProblem, alg::MultigridCGAlgorithm, args...; kwargs...)

@@ -433,6 +433,38 @@ function solve!(u, b, H::Hierarchy; tol = 1.0e-6, maxit = 400)
     return stats.niter
 end
 
+"""
+    voxel_solve(H, ks, b; reltol = sqrt(eps), maxiters = 400) -> u
+
+The solution of `A u = b` for the properties `ks`, one array per term of the hierarchy `H`, as a new array like `b`: the
+form of the solve that can be differentiated. It puts `ks` into `H`, as [`update_hierarchy!`](@ref) does, and solves from
+zero to a residual of `reltol` times the norm of `b`, or throws a [`VoxelSolveError`](@ref). Fixed dofs of `u` are zero and
+the entries of `b` there take no part.
+
+With ChainRulesCore loaded, as it is by Zygote, it has a reverse rule for `ks` and `b`, by the adjoint method: one more
+solve with `H`, the operator being symmetric, to the same `reltol`. The gradient with respect to `b` is zero on the fixed
+dofs. An adjoint solve that does not converge throws a `VoxelSolveError`. The pullback puts `ks` back into `H` if other
+properties are there by then; `diag` and the shifts of `H` must still be those of the solve.
+"""
+function voxel_solve(H::Hierarchy, ks, b; reltol = sqrt(eps(real(eltype(H)))), maxiters = 400)
+    update_hierarchy!(H, ks)
+    return converged_solve(H, b; reltol, maxiters)
+end
+"`A u = b` from zero for the coefficients that `H` has, throwing when the residual is not reached."
+function converged_solve(H::Hierarchy, b; reltol, maxiters)
+    u = similar(b, float(promote_type(eltype(H), eltype(b)))); fill!(u, 0)
+    sol = solve!(u, b, H, workspace(H, b, u); abstol = 0, reltol, maxiters)
+    sol.converged || throw(VoxelSolveError(sol.iterations, sol.residual / norm(only_free.(vec(b), vec(H.levels[1].free)))))
+    return sol.u
+end
+
+"The storage of the `solve!` below, for a load `b` and a solution `u`."
+function workspace(H::Hierarchy, b, u)
+    W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"the voxel solver solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
+    rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
+    return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x), u)
+end
+
 # `solve!` for LinearSolve.jl: it reports a failure instead of throwing, stops at a residual norm of `abstol + reltol * norm(b)`,
 # judged on the `u` it returns, and runs in the storage of `work`. A `u` that is a worse guess than zero is not used.
 # `x`, `load` and `left` have the widest number type of `u`, `b` and `H`, so that nothing is rounded before the residual is judged;
