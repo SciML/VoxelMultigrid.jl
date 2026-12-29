@@ -28,7 +28,7 @@ end
 nfields(::ElasticLaw) = 3
 function law_energy(l::ElasticLaw, u, g, v, w)
     λ, μ = l.poisson / ((1 + l.poisson) * (1 - 2l.poisson)), 1 / (2 * (1 + l.poisson))
-    λ * (g[1][1] + g[2][2] + g[3][3]) * (w[1][1] + w[2][2] + w[3][3]) + 2μ * sum((g[i][d] + g[d][i]) / 2 * (w[i][d] + w[d][i]) / 2 for i in 1:3, d in 1:3)
+    return λ * (g[1][1] + g[2][2] + g[3][3]) * (w[1][1] + w[2][2] + w[3][3]) + 2μ * sum((g[i][d] + g[d][i]) / 2 * (w[i][d] + w[d][i]) / 2 for i in 1:3, d in 1:3)
 end
 
 """
@@ -49,6 +49,6 @@ function element_matrix(law::CellLaw, h)
             K[p, q] += law_energy(law, basis(q)..., basis(p)...) * prod(h) / 8
         end
     end
-    norm(K - K') <= 1e-12 * norm(K) || throw(ArgumentError("$law is not symmetric; the voxel solver takes symmetric laws only"))
-    (K + K') / 2
+    norm(K - K') <= 1.0e-12 * norm(K) || throw(ArgumentError("$law is not symmetric; the voxel solver takes symmetric laws only"))
+    return (K + K') / 2
 end

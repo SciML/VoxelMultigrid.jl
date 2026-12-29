@@ -9,16 +9,21 @@ SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
 SparseArrays = "2f01184e-e22b-5df5-ae63-d93ebab69eaf"
 
 [weakdeps]
+AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 
 [extensions]
+VoxelMultigridAMDGPUExt = "AMDGPU"
 VoxelMultigridCUDAExt = "CUDA"
 
 [compat]
+AMDGPU = "2.7"
 CUDA = "6"
 Krylov = "0.10"
 LinearAlgebra = "1"
 LinearSolve = "5"
+SafeTestsets = "0.1, 1"
+SciMLTesting = "2.10"
 SciMLOperators = "1"
 SparseArrays = "1"
 Test = "1"
@@ -26,7 +31,9 @@ julia = "1.11"
 
 [extras]
 LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
+SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
+SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["LinearSolve", "Test"]
+test = ["LinearSolve", "SafeTestsets", "SciMLTesting", "Test"]
