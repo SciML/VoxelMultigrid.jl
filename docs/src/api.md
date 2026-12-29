@@ -29,6 +29,13 @@ solve!
 VoxelSolveError
 ```
 
+## SciML problems
+
+```@docs
+VoxelSystem
+VoxelDiscretization
+```
+
 ## Krylov and LinearSolve.jl
 
 ```@docs
