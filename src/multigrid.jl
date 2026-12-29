@@ -102,20 +102,27 @@ struct Stretch
     fine::NTuple{3, Int}
     coarse::NTuple{3, Int}
 end
+# The counts multiply in 64 bits and divide before they meet the element type: a long grid overflows 32-bit integers,
+# and its counts are not finite as a `Float16`. No `Float64` reaches a GPU for a narrower element type.
+@inline ratio(::Type{E}, a, b) where {E} = (F = promote_type(E, Float32); E(F(a) / F(b)))
 # The two coarse nodes around fine node `i` and their weights in linear interpolation.
 @inline function parents(::Type{E}, i, n, m) where {E}
-    q, r = divrem((i - 1) * m, n)
-    return (q + 1, q + 1 + (r > 0)), (E(n - r) / E(n), E(r) / E(n))
+    q, r = divrem(Int64(i - 1) * m, Int64(n))
+    return (q + 1, q + 1 + (r > 0)), (ratio(E, n - r, n), ratio(E, r, n))
 end
 # The fine cells that coarse cell `j` overlaps, and the share of it that fine cell `i` covers.
-@inline children(j, n, m) = (fld((j - 1) * n, m) + 1):cld(j * n, m)
-@inline share(::Type{E}, i, j, n, m) where {E} = E(min(i * m, j * n) - max((i - 1) * m, (j - 1) * n)) / E(n)
+@inline children(j, n, m) = (fld(Int64(j - 1) * n, Int64(m)) + 1):cld(Int64(j) * n, Int64(m))
+@inline share(::Type{E}, i, j, n, m) where {E} = ratio(E, min(Int64(i) * m, Int64(j) * n) - max(Int64(i - 1) * m, Int64(j - 1) * n), n)
 @inline function coarsen_cells!(I, kc, k, s::Stretch)
     E = eltype(kc); t = zero(E); n, m = s.fine, s.coarse
-    @inbounds for z in children(I[3], n[3], m[3]), y in children(I[2], n[2], m[2]), x in children(I[1], n[1], m[1])
-        t += share(E, x, I[1], n[1], m[1]) * share(E, y, I[2], n[2], m[2]) * share(E, z, I[3], n[3], m[3]) * k[x, y, z]
+    xs, ys, zs = children(I[1], n[1], m[1]), children(I[2], n[2], m[2]), children(I[3], n[3], m[3])
+    lo = hi = @inbounds k[first(xs), first(ys), first(zs)]
+    @inbounds for z in zs, y in ys, x in xs
+        v = k[x, y, z]; lo, hi = min(lo, v), max(hi, v)
+        t += share(E, x, I[1], n[1], m[1]) * share(E, y, I[2], n[2], m[2]) * share(E, z, I[3], n[3], m[3]) * v
     end
-    return @inbounds kc[I[1], I[2], I[3]] = t
+    # the average lies between its values, also where the weighted terms of a subnormal one round to zero
+    return @inbounds kc[I[1], I[2], I[3]] = clamp(t, lo, hi)
 end
 @inline function add_prolonged!(I, u, c, s::Stretch)
     E = eltype(u); t = zero(E); n, m = s.fine, s.coarse
@@ -126,8 +133,8 @@ end
     return @inbounds u[I[1], I[2], I[3], I[4]] += t
 end
 # The transpose of `add_prolonged!`: coarse node `j` gathers the fine nodes less than a coarse cell away.
-@inline reach(j, n, m) = max(1, fld((j - 2) * n, m) + 2):min(n + 1, cld(j * n, m))
-@inline tent(::Type{E}, i, j, n, m) where {E} = E(n - abs((i - 1) * m - (j - 1) * n)) / E(n)
+@inline reach(j, n, m) = max(1, fld(Int64(j - 2) * n, Int64(m)) + 2):min(n + 1, cld(Int64(j) * n, Int64(m)))
+@inline tent(::Type{E}, i, j, n, m) where {E} = ratio(E, n - abs(Int64(i - 1) * m - Int64(j - 1) * n), n)
 @inline function restrict_nodes!(I, c, r, s::Stretch)
     E = eltype(c); t = zero(E); n, m = s.fine, s.coarse
     @inbounds for z in reach(I[3], n[3], m[3]), y in reach(I[2], n[2], m[2]), x in reach(I[1], n[1], m[1])
@@ -136,7 +143,7 @@ end
     return @inbounds c[I[1], I[2], I[3], I[4]] = t
 end
 # A coarse node is fixed where the fine node nearest to it is.
-@inline nearest(j, n, m) = div(2 * (j - 1) * n + m, 2m) + 1
+@inline nearest(j, n, m) = div(2 * Int64(j - 1) * n + m, 2 * Int64(m)) + 1
 @inline function inject_nodes!(I, c, f, s::Stretch)
     n, m = s.fine, s.coarse
     return @inbounds c[I[1], I[2], I[3], I[4]] = f[nearest(I[1], n[1], m[1]), nearest(I[2], n[2], m[2]), nearest(I[3], n[3], m[3]), I[4]]

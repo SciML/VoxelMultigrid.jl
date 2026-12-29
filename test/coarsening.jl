@@ -141,3 +141,40 @@ end
     # the ends of the box are the ends of both grids
     @test VoxelMultigrid.nearest.((1, m[1] + 1), n[1], m[1]) == (1, n[1] + 1)
 end
+
+@testset "index arithmetic of long grids does not overflow" begin
+    # 32-bit counts whose products do not fit in 32 bits
+    n, m = Int32(65535), Int32(32768)
+    @test VoxelMultigrid.nearest(Int32(16386), n, m) == div(2 * big(16385) * n + m, 2 * big(m)) + 1
+    @test VoxelMultigrid.nearest(m + Int32(1), n, m) == n + 1
+    @test first(VoxelMultigrid.parents(Float64, n + Int32(1), n, m)) == (m + 1, m + 1)
+    @test VoxelMultigrid.children(m, n, m) == (n - 1):n
+    @test VoxelMultigrid.reach(m + Int32(1), n, m) == n:(n + 1)
+    @test VoxelMultigrid.share(Float64, n, m, n, m) == m / n
+    @test VoxelMultigrid.tent(Float64, n + Int32(1), m + Int32(1), n, m) == 1
+end
+
+@testset "weights of long grids in a narrow type, $E" for E in (Float16, Float32, Float64)
+    n, m = 70001, 35001     # neither count is finite as a Float16
+    for i in (1, 2, 35000, n + 1)
+        _, w = VoxelMultigrid.parents(E, i, n, m)
+        @test w isa Tuple{E, E} && sum(w) ≈ 1
+    end
+    @test sum(VoxelMultigrid.share(E, i, 17, n, m) for i in VoxelMultigrid.children(17, n, m)) ≈ 1
+    @test sum(VoxelMultigrid.tent(E, i, 17, n, m) for i in VoxelMultigrid.reach(17, n, m)) ≈ n / m rtol = 0.01
+end
+
+@testset "a V-cycle on a long Float16 grid is finite" begin
+    n = (65535, 4, 1); nodes = (n .+ 1..., 1)
+    H = hierarchy([(ExchangeLaw(), [1], ones(Float16, n))], (1, 1, 1), zeros(Float16, nodes), ones(Float16, nodes))
+    @test length(H.levels) > 1
+    @test all(isfinite, ldiv!(zeros(Float16, prod(nodes)), VCycle(H), ones(Float16, prod(nodes))))
+end
+
+@testset "a subnormal property survives averaging" begin
+    n, m = (17, 16, 3), (9, 8, 2); s = VoxelMultigrid.Stretch(n, m); tiny = nextfloat(0.0f0)
+    average(k) = VoxelMultigrid.run_kernel!(VoxelMultigrid.coarsen_cells!, similar(k, m), m, k, s)
+    @test average(fill(tiny, n)) == fill(tiny, m)
+    k = [isodd(i + j + l) ? tiny : 3tiny for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
+    @test all(x -> tiny <= x <= 3tiny, average(k))
+end
