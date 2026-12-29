@@ -228,7 +228,7 @@ function ready(H, what, old, new)
     same = length(old) == length(new) && all(d -> size(old, d) == size(new, d), 1:max(ndims(old), ndims(new)))     # (9, 9, 9) is (9, 9, 9, 1)
     same || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
     T, S = eltype(old), eltype(new)
-    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(x -> is_lost(T, x), new) || throw(lost_error(what, T))
+    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(Base.Fix1(is_lost, T), new) || throw(lost_error(what, T))     # a closure over `T` is no GPU argument
     old isa Array && S <: Union{AbstractFloat, Integer, Rational} || S === T || return T.(new)
     return new !== old && is_stored(H, new) ? copy(new) : new     # another array may be written before this one is read
 end
@@ -318,10 +318,10 @@ function smooth!(l::Level, top, degree, zero_start)
     else
         apply!(l.t, l.u, l); @. l.t = l.r - l.t
     end
-    @. l.p = l.dinv * l.t / E(θ); l.u .+= l.p
+    @. l.p = l.dinv * l.t / $(E(θ)); l.u .+= l.p     # `$`: a broadcast over `E` does not compile for every GPU
     for _ in 2:degree
         apply!(l.t, l.u, l); ρn = 1 / (2σ - ρ)
-        @. l.p = E(ρn * ρ) * l.p + E(2ρn / δ) * l.dinv * (l.r - l.t); l.u .+= l.p; ρ = ρn
+        @. l.p = $(E(ρn * ρ)) * l.p + $(E(2ρn / δ)) * l.dinv * (l.r - l.t); l.u .+= l.p; ρ = ρn
     end
     return l.u
 end

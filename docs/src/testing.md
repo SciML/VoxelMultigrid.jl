@@ -24,5 +24,4 @@ AMDGPU.jl, logs which ones those are, and fails if there is none. It can be star
 "GPU Tests" workflow in the Actions tab, which takes the runner's labels; no runner has been confirmed for this
 repository.
 
-The GPU group has not been run on an AMD or an NVIDIA GPU for the change that made it cover both, so nothing here shows
-that either GPU path works.
+The GPU group has not passed on an AMD or an NVIDIA GPU, so nothing here shows that either GPU path works.

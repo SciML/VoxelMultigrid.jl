@@ -132,6 +132,18 @@ end
     @test same_hierarchy(H, build(identity, a, b, swapped))
 end
 
+@testset "$backend, an update from a wider number type" for (backend, to) in BACKENDS
+    n = (8, 8, 8)
+    nodes = (n .+ 1..., 1)
+    build(to) = hierarchy(
+        [(DiffusionLaw(), [1], to(ones(Float32, n)))], 1 ./ n, to(zeros(Float32, nodes)), to(clamped(Float32, nodes))
+    )
+    k = wave(Float64, n, 5)
+    H = update_hierarchy!(build(to), [to(k)])
+    @test same_hierarchy(H, update_hierarchy!(build(identity), [k]))
+    @test_throws ArgumentError update_hierarchy!(H, [to(fill(1.0e40, n))])
+end
+
 # Without the outer faces the coarse matrix is singular and takes the eigenvalue route; with one grid it is the whole problem.
 @testset "$backend, singular and single-grid coarse problems, $T, $n" for (backend, to) in BACKENDS, T in (Float64, Float32),
         n in ((16, 16, 16), (5, 5, 5))
