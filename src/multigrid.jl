@@ -92,8 +92,8 @@ end
 @inline inject_nodes!(I, c, f, s) = @inbounds c[I[1], I[2], I[3], I[4]] = f[s[1] * (I[1] - 1) + 1, s[2] * (I[2] - 1) + 1, s[3] * (I[3] - 1) + 1, I[4]]
 
 """
-One grid level of `Σ_terms k_e K_e + diag`, restricted to the free dofs (`free` is 1 or 0) and the identity on
-the fixed ones. `dinv` is the inverse diagonal; `r`, `u`, `t`, `p` are work arrays.
+One grid level of `Σ_terms k_e K_e + diag`, restricted to the free dofs (`free` is 1 or 0). `dinv` is the inverse
+diagonal; `r`, `u`, `t`, `p` are work arrays.
 """
 struct Level{A, T <: Tuple}
     terms::T; diag::A; free::A; dinv::A; r::A; u::A; t::A; p::A
@@ -111,15 +111,16 @@ function refresh_diagonal!(l::Level)
     return l
 end
 
-"`y = A u` on level `l`, for `u` zero on the fixed dofs."
-function apply!(y, u, l::Level)
+"`y = (Σ_terms k_e K_e + diag) u` on level `l`, on the free and the fixed rows alike."
+function gather!(y, u, l::Level)
     @. y = l.diag * u
     for t in l.terms
         run_kernel!(gather_term!, y, size(y)[1:3], u, t.k, t.Ke, t.fields)
     end
-    y .*= l.free
     return y
 end
+"`y = A u` on level `l`, for `u` zero on the fixed dofs."
+apply!(y, u, l::Level) = (gather!(y, u, l); y .*= l.free; y)
 
 "A symmetric rank-one term `g w w'` of the operator, as `(w, g)`."
 const Shift{A} = Tuple{A, Float64}
@@ -156,6 +157,7 @@ Multigrid levels under the operator with `terms` `(law, fields, k)`, voxel sides
 mask `free`. Coarse levels average the property and rebuild the element matrix at the wider spacing; an axis whose
 cell count is odd or down to 2 keeps its spacing while the others go on.
 The smoother's eigenvalue bound is the largest over the elements, `max λ(D_e⁻¹ K_e)`, which bounds the assembled one.
+The shifts act on the free dofs only: their weights on fixed nodes are dropped.
 The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hierarchy!`](@ref) changes them.
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
@@ -214,12 +216,13 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
         length(shifts) == length(H.shifts) || throw(DimensionMismatch("$(length(shifts)) shifts for a hierarchy with $(length(H.shifts))"))
         any(((_, g),) -> is_lost(Float64, g), shifts) && throw(lost_error("shift", Float64))
         shifts = [(ready(H, "shift", w, new), Float64(g)) for ((w, _), (new, g)) in zip(H.shifts, shifts)]
-        isempty(H.steps) || any(shift -> is_exchange_lost(eltype(H), shift...), shifts) && throw(lost_error("shift", eltype(H)))
+        isempty(H.steps) || any(shift -> is_exchange_lost(eltype(H), shift..., l.free), shifts) && throw(lost_error("shift", eltype(H)))
     end
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
     shifts === nothing || for (i, (new, g)) in enumerate(shifts)
-        H.shifts[i] = (copyto!(first(H.shifts[i]), new), g)
+        w = copyto!(first(H.shifts[i]), new); w .*= l.free
+        H.shifts[i] = (w, g)
     end
     return refresh!(H)
 end
@@ -238,8 +241,8 @@ lost_error(what, T) = ArgumentError("$what has values that are zero or infinite 
 "What the rank-one term `g w w'` adds to the diagonal of the coarse grids at a node of weight `w`; `total` is the sum of the weights."
 exchange(::Type{E}, g, w, total) where {E} = E(g * w * total)     # multiplied first: `g` alone may not fit in an `E`
 "Whether that becomes infinite in `E` for the largest weight."
-function is_exchange_lost(::Type{E}, w, g) where {E}
-    largest, total = maximum(abs, w), sum(w)
+function is_exchange_lost(::Type{E}, w, g, free) where {E}
+    largest, total = maximum(abs, w), dot(w, free)     # `total` is over the free nodes, the only weights kept
     return all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
 end
 "Whether `x` shares memory with coefficients that `H` stores."
@@ -335,11 +338,16 @@ function vcycle!(H::Hierarchy, i = 1; degree = 3)
     return smooth!(l, H.top[i], degree, false)
 end
 
-"The solver's operator on the finest level: `apply!` and the rank-one terms."
+"""
+The solver's operator on the finest level: `apply!` and the rank-one terms on the free dofs, the identity on the
+fixed ones, for any `u`. Uses the work array `t` of that level.
+"""
 function apply!(y, u, H::Hierarchy)
-    apply!(y, u, H.levels[1])
-    for (w, g) in H.shifts
-        y .+= eltype(y)(g * dot(w, u)) .* w
+    l = H.levels[1]; @. l.t = l.free * u
+    gather!(y, l.t, l)
+    @. y = l.free * y + (u - l.t)
+    for (w, g) in H.shifts     # `w` is zero on the fixed dofs
+        y .+= eltype(y)(g * dot(w, l.t)) .* w
     end
     return y
 end
@@ -359,7 +367,7 @@ Base.eltype(H::Hierarchy) = eltype(H.levels[1].diag)
 Base.size(H::Hierarchy) = (n = length(H.levels[1].diag); (n, n))
 Base.size(H::Hierarchy, d::Integer) = d <= 2 ? size(H)[d] : 1
 as_field(x, H::Hierarchy) = reshape(x, size(H.levels[1].diag))
-"`y = A x`, for `x` zero on the fixed dofs."
+"`y = A x`, with `A` the matrix of [`assemble`](@ref) plus the rank-one terms. Not to be called concurrently on one `H`."
 LinearAlgebra.mul!(y::AbstractVector, H::Hierarchy, x::AbstractVector) = (apply!(as_field(y, H), as_field(x, H), H); y)
 
 # The operator as `FunctionOperator` calls it, and the function that updates its coefficients, if there is one.
@@ -375,6 +383,10 @@ SciMLOperators.update_coefficients(A::HierarchyAction, u, p, t; kwargs...) = (B 
     linear_operator(H; update_func! = nothing, u = nothing, p = nothing, t = nothing) -> FunctionOperator
 
 The operator of a `hierarchy` for a SciML `LinearProblem`. It refers to `H`, so it follows [`update_hierarchy!`](@ref).
+
+It is symmetric: the matrix of [`assemble`](@ref) plus the rank-one terms on the free dofs. That matrix is the identity
+on the fixed dofs, so a solution takes there the values of the right-hand side, whatever it started from: give
+`vec(load .* free)` to hold them at zero.
 
 To drive the coefficients through SciMLOperators.jl, give `update_func!(H, u, p, t)`, which maps the parameters to a call
 of `update_hierarchy!(H, ...)`, with prototypes of the `u`, `p` and `t` it will get (later ones must have the same
@@ -393,13 +405,20 @@ function linear_operator(H::Hierarchy; update_func! = nothing, u = nothing, p = 
     )
 end
 
-"One V-cycle of a `hierarchy` as a preconditioner for the operator `H`: takes `mul!` and `ldiv!`."
+"""
+One V-cycle of a `hierarchy` as a preconditioner for the operator `H`: takes `mul!` and `ldiv!`. Like the operator,
+it is symmetric and the identity on the fixed dofs.
+"""
 struct VCycle{T <: Hierarchy}
     H::T
 end
 Base.eltype(P::VCycle) = eltype(P.H)
 Base.size(P::VCycle, d...) = size(P.H, d...)
-LinearAlgebra.ldiv!(y::AbstractVector, P::VCycle, r::AbstractVector) = (vec(P.H.levels[1].r) .= r; y .= vec(vcycle!(P.H)); y)
+function LinearAlgebra.ldiv!(y::AbstractVector, P::VCycle, r::AbstractVector)
+    l = P.H.levels[1]; copyto!(l.r, r); l.r .*= l.free
+    u = vcycle!(P.H); y .= vec(u) .+ (r .- vec(l.r))     # the identity on the fixed dofs
+    return y
+end
 LinearAlgebra.mul!(y::AbstractVector, P::VCycle, r::AbstractVector) = ldiv!(y, P, r)
 
 """

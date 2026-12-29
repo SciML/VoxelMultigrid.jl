@@ -1,5 +1,5 @@
 using Test, LinearAlgebra, VoxelMultigrid
-import LinearSolve
+import LinearSolve, Krylov
 
 free_except_west(nodes) = (free = ones(nodes); free[1, :, :, :] .= 0; free)
 wave(n) = [1 + 0.9 * sin(5i / n[1]) * cos(4j / n[2]) * sin(3l / n[3] + 1) for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
@@ -55,4 +55,33 @@ end
     H = hierarchy([(ElasticLaw(0.3), [1, 2, 3], wave((n, n, n)))], (1 / n, 1 / n, 1 / n), zeros(nodes), free); u = zeros(nodes); solve!(u, b, H; tol = 1.0e-10)
     s = LinearSolve.solve(LinearSolve.LinearProblem(linear_operator(H), vec(b)), LinearSolve.KrylovJL_CG(); Pl = VCycle(H), reltol = 1.0e-11, abstol = 0.0)
     @test LinearSolve.SciMLBase.successful_retcode(s); @test s.u ≈ vec(u) rtol = 1.0e-8
+end
+
+# The matrix of a linear map on vectors of length `n`, column by column.
+columns(f!, n) = reduce(hcat, [f!(zeros(n), Float64.((1:n) .== j)) for j in 1:n])
+
+@testset "fixed dofs: the operator and the preconditioner are symmetric, and the identity there" begin
+    for (law, F) in ((DiffusionLaw(), 1), (ElasticLaw(0.3), 3)), n in ((4, 6, 4), (8, 6, 8))
+        nodes = (n .+ 1..., F); h = 1 ./ n; terms = [(law, collect(1:F), wave(n))]; free = free_except_west(nodes)
+        film = fill(0.1, nodes); w = zeros(nodes); w[1:2, :, :, :] .= 0.01       # half of the weights on fixed nodes
+        H = hierarchy(terms, h, film, free; shifts = [(w, 2.0)]); N = length(free)
+        s = vec(w .* free); A = Matrix(assemble(terms, h, film, free)) + 2 .* s .* s'
+        @test columns((y, x) -> mul!(y, H, x), N) ≈ A
+        M = columns((y, x) -> ldiv!(y, VCycle(H), x), N); fixed = findall(iszero, vec(free))
+        @test M ≈ M'
+        @test M[fixed, :] == Matrix{Float64}(I, N, N)[fixed, :]
+    end
+end
+
+@testset "a start or a load that is nonzero on fixed dofs" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = free_except_west(nodes); w = zeros(nodes); w[1:2, :, :, :] .= 0.01
+    for shifts in (Tuple{Array{Float64, 4}, Float64}[], [(w, 2.0)])
+        H = hierarchy([(DiffusionLaw(), [1], ones(n))], 1 ./ n, zeros(nodes), free; shifts); L = linear_operator(H)
+        b = vec(free) ./ 8^3; u0 = vec(1 .- free); u = zeros(nodes); solve!(u, reshape(b, nodes), H; tol = 1.0e-10)
+        for load in (b, b + 3u0), M in (I, VCycle(H))
+            x, stats = Krylov.cg(L, load, u0; M, atol = 0.0, rtol = 1.0e-10)
+            @test stats.solved
+            @test x ≈ vec(u) + (load - b) rtol = 1.0e-7
+        end
+    end
 end
