@@ -91,3 +91,30 @@ end
     @test_throws DimensionMismatch VoxelSystem(terms, free, four; diag = free)
     @test_throws DimensionMismatch VoxelSystem(terms, free, free; diag = four)
 end
+
+@testset "loads and shift weights on fixed nodes are dropped, $(size(w))" for w in (face(Float64, (9, 9, 9, 1), 1, 0.3) .+ face(Float64, (9, 9, 9, 1), 9, 0.1), ones(9, 9, 9) ./ 81)
+    n = (8, 8, 8); nodes = (9, 9, 9, 1); free = clamped(Float64, nodes); b = ones(nodes); terms = [(DiffusionLaw(), [1], wave(Float64, n, 5))]
+    prob = discretize(VoxelSystem(terms, b, free; shifts = [(w, 2.0)]), VoxelDiscretization(n, 1 ./ n))
+    @test prob.b == vec(free) && all(isone, b)
+    A = Matrix(assemble(terms, 1 ./ n, zero(free), free)); s = vec(w) .* vec(free); A .+= 2 .* s .* s'
+    for alg in (MultigridCG(), LinearSolve.KrylovJL_CG())
+        sol = LinearSolve.solve(prob, alg; reltol = 1.0e-10, abstol = 0.0, maxiters = 1000)
+        @test succeeded(sol)
+        @test norm(prob.A * sol.u - prob.b) <= 1.0e-8 * norm(prob.b)
+        @test sol.u ≈ A \ prob.b rtol = 1.0e-7
+    end
+end
+
+@testset "the system keeps its own load and shift weights" begin
+    free = ones(9, 9, 9, 1); terms = [(DiffusionLaw(), [1], ones(8, 8, 8))]; b = ones(length(free)); w = ones(length(free))
+    shifts = [(w, 1.0)]; system = VoxelSystem(terms, b, free; shifts)
+    resize!(b, 3); resize!(w, 3); empty!(shifts)
+    prob = discretize(system, VoxelDiscretization((8, 8, 8), (1, 1, 1)))
+    sol = LinearSolve.solve(prob, MultigridCG(); reltol = 1.0e-10, abstol = 0.0)
+    @test succeeded(sol)
+    @test norm(prob.A * sol.u - prob.b) <= 1.0e-8 * norm(prob.b)
+    @test length(hierarchy(prob.A).shifts) == 1
+    for wrong in (ones(3), ones(9, 81), ones(9, 9, 9, 2))
+        @test_throws DimensionMismatch VoxelSystem(terms, free, free; shifts = [(wrong, 1.0)])
+    end
+end

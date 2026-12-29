@@ -25,6 +25,8 @@ u = reshape(sol.u, nodes)
 maximum(u)
 ```
 
+A load on a fixed node has no equation to enter: `prob.b` is zero there, as are the weights of the rank-one shifts.
+
 The parameters `prob.p` are the properties, one array per term. To solve again with other ones, update the operator of
 the cache, which changes its hierarchy in place:
 
