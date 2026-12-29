@@ -203,7 +203,24 @@ end
 @testset "a guess of $T, a load of $S" for T in (Int, Bool, Rational{Int}), S in (Float64, Float32)
     L = linear_operator(one_voxel(fill(S(2), 2, 2, 2, 1))); sol = solve(LinearProblem(L, ones(S, 8); u0 = zeros(T, 8)), MultigridCG())
     @test sol.retcode == ReturnCode.Success && eltype(sol.u) == S && sol.u ≈ fill(0.5, 8)
-    @test_throws ArgumentError solve(LinearProblem(L, ones(Rational{Int}, 8)), MultigridCG(); reltol = 0, abstol = 0)
+    for u0 in (nothing, zeros(T, 8), zeros(S, 8))       # and a load of `T`
+        sol = solve(LinearProblem(L, ones(T, 8); u0), MultigridCG(); reltol = 1.0e-10, abstol = 0.0); @test sol.retcode == ReturnCode.Success
+        @test sol.u ≈ fill(0.5, 8)
+    end
+end
+
+@testset "adjoint solves" begin
+    L = linear_operator(one_voxel(ones(Float32, 2, 2, 2, 1))); b = fill(1 + 2.0^-26, 8)          # no Float32 solution is this close
+    cache = init(LinearProblem(L, b; u0 = zeros(Float32, 8)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0, verbose = false)
+    for _ in 1:2         # on a new cache and on a used one
+        sol = LinearSolve.solve!(cache; adjoint = true); @test sol.retcode == ReturnCode.Stalled && sol.resid[] ≈ norm(b .- sol.u)
+    end
+    L = linear_operator(one_voxel(fill(2.0, 2, 2, 2, 1))); cache = init(LinearProblem(L, ones(8)), MultigridCG())
+    b = LinearSolve.solve!(cache).u; cache.b = b; before = copy(b)
+    sol = LinearSolve.solve!(cache; adjoint = true); @test sol.retcode == ReturnCode.Success && sol.u ≈ fill(0.25, 8) && cache.b === b && b == before
+    given = fill(7.0, 8); LinearSolve.reinit!(cache; b = ones(8), u = given)
+    @test LinearSolve.solve!(cache; adjoint = true).u ≈ fill(0.5, 8) && all(==(7), given)
+    @test solve(LinearProblem(adjoint(L), ones(8)), MultigridCG()).u ≈ fill(0.5, 8)
 end
 
 @testset "copies of the operator" begin
@@ -261,6 +278,10 @@ end
         b = load(Float64, (size(L, 1), 1, 1, 1))[:]; sol = solve(LinearProblem(L, b), MultigridCG(); reltol = 1.0e-8, abstol = 0.0, maxiters = 100, verbose = false)
         @test sol.retcode in (ReturnCode.Failure, ReturnCode.Stalled, ReturnCode.MaxIters) && all(isfinite, sol.u)
     end
+    # conjugate gradients break down in their first iteration, after the step
+    film = fill(1 / 512, 9, 9, 9, 1); film[1:4, :, :, :] .= -300 / 512; H = hierarchy([(DiffusionLaw(), [1], ones(8, 8, 8))], (1, 1, 1) ./ 8, film, one.(film))
+    sol = solve(LinearProblem(linear_operator(H), sin.(1.7 .* (1:(9^3)))), MultigridCG(); reltol = 1.0e-12, abstol = 0.0, maxiters = 1, verbose = false)
+    @test sol.retcode == ReturnCode.Failure && !iszero(sol.u) && sol.iters == 1
 end
 
 @testset "a guess with a large part that the operator does not see" begin

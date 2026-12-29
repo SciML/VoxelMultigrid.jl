@@ -13,21 +13,25 @@ VoxelMultigrid.MultigridCG() = MultigridCGAlgorithm()
 
 function workspace(H, b, u)
     W = promote_type(eltype(H), eltype(b), eltype(u)); W <: Real || throw(ArgumentError(lazy"MultigridCG solves for real numbers, got a load of $(eltype(b)) and a solution of $(eltype(u))"))
-    float(eltype(u)) === eltype(u) || throw(ArgumentError(lazy"the solution cannot be stored as $(eltype(u)): give the load or `u0` a floating-point type"))
     rhs = vec(similar(H.levels[1].diag)); x = similar(rhs, W)
     return (; krylov = CgWorkspace(H, rhs), rhs, x, load = similar(x), left = similar(x), u)
 end
-# The cache gets an array of its own for the solution. `cache.u` keeps the type it has here, so a view or integers would stay.
+# The cache gets an array of its own for the solution. `cache.u` and `cache.b` keep the types they have here, so a view or integers
+# would stay.
 function SciMLBase.init(prob::LinearSolve.LinearProblem, alg::MultigridCGAlgorithm, args...; kwargs...)
-    (; u0, b) = prob
+    (; u0, b) = prob; b isa AbstractArray && (b = float(b))     # the same array when it has floating-point numbers
     if u0 !== nothing
-        E = eltype(u0); own = similar(u0, float(E) === E ? E : float(promote_type(E, eltype(b)))); own .= u0
-        prob = SciMLBase.remake(prob; prob.A, b, u0 = own)     # it copies an `A` or `b` that it is not given
+        E = eltype(u0); own = similar(u0, float(E) === E ? E : float(promote_type(E, eltype(b)))); own .= u0; u0 = own
     end
+    prob = SciMLBase.remake(prob; prob.A, b, u0)     # it copies an `A` or `b` that it is not given
     return invoke(SciMLBase.init, Tuple{LinearSolve.LinearProblem, LinearSolve.AbstractKrylovSubspaceMethod, typeof.(args)...}, prob, alg, args...; kwargs...)
 end
 LinearSolve.init_cacheval(::MultigridCGAlgorithm, A, b, u, Pl, Pr, maxiters::Int, abstol, reltol, verbose, assumptions) = workspace(hierarchy(A), b, u)
 LinearSolve.update_tolerances_internal!(cache, ::MultigridCGAlgorithm, abstol, reltol) = nothing     # read at every solve
+
+# The operator is its own adjoint. LinearSolve.jl would solve in another cache and round the result into `cache.u` unchecked.
+const MultigridCGCache = LinearSolve.LinearCache{<:Any, <:Any, <:Any, <:Any, MultigridCGAlgorithm}
+SciMLBase.solve!(cache::MultigridCGCache; adjoint::Bool = false, kwargs...) = SciMLBase.solve!(cache, cache.alg; kwargs...)
 
 function SciMLBase.solve!(cache::LinearSolve.LinearCache, alg::MultigridCGAlgorithm; kwargs...)
     H = hierarchy(cache.A); (; abstol, reltol, maxiters, verbose) = cache

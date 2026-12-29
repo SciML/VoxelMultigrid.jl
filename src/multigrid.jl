@@ -485,7 +485,7 @@ function correction!(krylov, r, A; target, itmax, verbose)
         cg!(krylov, A, r; M = VCycle(A.H), atol = none, rtol = none, itmax, verbose, callback = w -> (count[] += 1; norm(w.r) <= target))
     catch e
         e isa ErrorException || rethrow()
-        return (count[], true)
+        return (count[] + !iszero(krylov.x), true)      # it throws after a step, before the callback, or before the first step
     end
     return (count[], false)
 end
