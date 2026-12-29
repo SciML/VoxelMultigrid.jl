@@ -8,9 +8,10 @@ using SparseArrays: SparseArrays, sparse, spdiagm
 using Krylov: cg, cg!
 using SciMLOperators: SciMLOperators, FunctionOperator
 
-export DiffusionLaw, ExchangeLaw, ElasticLaw, hierarchy, update_hierarchy!, VCycle, linear_operator, solve!, MultigridCG, assemble, element_matrix, VoxelSolveError
+export DiffusionLaw, ExchangeLaw, ElasticLaw, hierarchy, update_hierarchy!, VCycle, linear_operator, solve!, MultigridCG, assemble, element_matrix, VoxelSolveError, VoxelSystem, VoxelDiscretization
 
 include("laws.jl")
 include("multigrid.jl")
+include("discretize.jl")
 
 end

@@ -17,6 +17,7 @@ SciMLLogging = "a6db7da4-7206-11f0-1eab-35f2a5dbe1d1"
 [extensions]
 VoxelMultigridCUDAExt = "CUDA"
 VoxelMultigridLinearSolveExt = ["LinearSolve", "SciMLBase", "SciMLLogging"]
+VoxelMultigridSciMLBaseExt = "SciMLBase"
 
 [compat]
 CUDA = "6"
@@ -39,4 +40,4 @@ SciMLTesting = "09d9d899-5365-40a9-917a-5f67fddea283"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["LinearSolve", "SafeTestsets", "SciMLTesting", "Test"]
+test = ["LinearSolve", "SafeTestsets", "SciMLBase", "SciMLTesting", "Test"]

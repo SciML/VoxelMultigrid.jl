@@ -4,6 +4,7 @@ using CUDA, LinearSolve # load the extensions, so that they are checked too; no 
 
 @test Base.get_extension(VoxelMultigrid, :VoxelMultigridCUDAExt) !== nothing
 @test Base.get_extension(VoxelMultigrid, :VoxelMultigridLinearSolveExt) !== nothing
+@test Base.get_extension(VoxelMultigrid, :VoxelMultigridSciMLBaseExt) !== nothing
 
 # The CUDA extension adds the GPU method of the internal `run_kernel!`, and takes the kernel names from CUDA, its
 # trigger, although CUDACore owns them. `LAPACK.potri!` is what `inv` of a Cholesky factorization calls, here without a copy;
