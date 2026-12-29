@@ -1,10 +1,21 @@
 using Test, LinearAlgebra, VoxelMultigrid, CUDA, AMDGPU
 import LinearSolve, SciMLOperators
 
+# `AMDGPU.functional()` is about the ROCm libraries, which a machine with only an NVIDIA GPU can have too.
+function has_amd_device()
+    AMDGPU.functional() || return false
+    try
+        return !isempty(AMDGPU.devices())
+    catch err
+        occursin("no device", sprint(showerror, err)) || rethrow()     # HIP throws this instead of listing none
+        return false
+    end
+end
+
 # Every backend that works on this machine is checked. No GPU at all must fail this group, not pass it with nothing run.
 const BACKENDS = Pair{String, Any}[]
 CUDA.functional() && push!(BACKENDS, "CUDA" => CuArray)
-AMDGPU.functional() && push!(BACKENDS, "AMDGPU" => ROCArray)
+has_amd_device() && push!(BACKENDS, "AMDGPU" => ROCArray)
 @test !isempty(BACKENDS)
 @info "GPU backends under test" first.(BACKENDS)
 CUDA.allowscalar(false)
@@ -133,6 +144,7 @@ end
     tol = T == Float64 ? 1.0e-8 : 1.0e-4
     iterations = solve!(u, b, build(identity); tol)
     @test solve!(gu, to(b), build(to); tol) == iterations
-    x = Array(gu)
-    @test x .- sum(x) / length(x) ≈ u .- sum(u) / length(u) rtol = 100tol
+    # without the film the solution is only fixed up to a constant
+    comparable(v) = n == (16, 16, 16) ? v .- sum(v) / length(v) : v
+    @test comparable(Array(gu)) ≈ comparable(u) rtol = 100tol
 end
