@@ -123,11 +123,13 @@ end
     )
     H = build(to, a, b, [(v, 1.0), (w, 2.0)])
     s, t = H.levels[1].terms
+    swapped = [(w, 2.0), (v, 1.0)]
     update_hierarchy!(H, (t.k, s.k); shifts = reverse(H.shifts))
-    @test same_hierarchy(H, build(identity, b, a, [(w, 2.0), (v, 1.0)]))
+    @test same_hierarchy(H, build(identity, b, a, swapped))
+    @test [(Array(x), g) for (x, g) in H.shifts] == swapped     # `same_hierarchy` does not see them on finer grids
     # a view of the other array is read after that one is written
     update_hierarchy!(H, (t.k, view(s.k, :, :, :)))
-    @test same_hierarchy(H, build(identity, a, b, [(w, 2.0), (v, 1.0)]))
+    @test same_hierarchy(H, build(identity, a, b, swapped))
 end
 
 # Without the outer faces the coarse matrix is singular and takes the eigenvalue route; with one grid it is the whole problem.
