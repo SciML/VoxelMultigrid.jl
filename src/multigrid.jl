@@ -436,8 +436,8 @@ end
 """
     voxel_solve(H, ks, b; reltol = sqrt(eps), maxiters = 400) -> u
 
-The solution of `A u = b` for the properties `ks`, one array per term of the hierarchy `H`, as a new array like `b`: the
-form of the solve that can be differentiated. It puts `ks` into `H`, as [`update_hierarchy!`](@ref) does, and solves from
+The solution of `A u = b` for the properties `ks`, a tuple or vector with one array per term of the hierarchy `H`, as a new
+array like `b`: the form of the solve that can be differentiated. It puts `ks` into `H`, as [`update_hierarchy!`](@ref) does, and solves from
 zero to a residual of `reltol` times the norm of `b`, or throws a [`VoxelSolveError`](@ref). Fixed dofs of `u` are zero and
 the entries of `b` there take no part.
 
@@ -447,6 +447,7 @@ dofs. An adjoint solve that does not converge throws a `VoxelSolveError`. The pu
 properties are there by then; `diag` and the shifts of `H` must still be those of the solve.
 """
 function voxel_solve(H::Hierarchy, ks, b; reltol = sqrt(eps(real(eltype(H)))), maxiters = 400)
+    ks isa Union{Tuple, AbstractVector} || throw(ArgumentError(lazy"`ks` is a tuple or vector of property arrays, got a $(typeof(ks))"))     # the gradient has its form
     update_hierarchy!(H, ks)
     return converged_solve(H, b; reltol, maxiters)
 end

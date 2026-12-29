@@ -75,7 +75,8 @@ end
     voxel_solve(H, [10 .* only(ks)], b)
     again_ks, again_db = pullback(u)[3:4]
     @test again_ks ≈ first_ks && again_db ≈ first_db && H.levels[1].terms[1].k == only(ks)
-    @test pullback(ZeroTangent())[3:4] === (ZeroTangent(), ZeroTangent())
+    voxel_solve(H, [10 .* only(ks)], b)
+    @test pullback(ZeroTangent())[3:4] === (ZeroTangent(), ZeroTangent()) && H.levels[1].terms[1].k == only(ks)
 end
 
 @testset "no gradient from a solve that does not converge" begin
@@ -85,4 +86,12 @@ end
     @test iszero(u)
     @test_throws VoxelSolveError pullback(one.(u))
     @test_throws VoxelSolveError pullback(fill(NaN, size(u)))
+end
+
+@testset "properties in another container than a tuple or vector" begin
+    (; H, ks, b) = problem(Float64, (3, 2, 4), (DiffusionLaw(), ExchangeLaw()), 1)
+    for other in (reshape(ks, 1, 2), (; diffusion = ks[1], exchange = ks[2]), (k for k in ks), nothing)
+        @test_throws ArgumentError voxel_solve(H, other, b)
+        @test_throws ArgumentError rrule(voxel_solve, H, other, b)
+    end
 end

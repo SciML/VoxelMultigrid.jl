@@ -19,8 +19,8 @@ function ChainRulesCore.rrule(::typeof(voxel_solve), H::VoxelMultigrid.Hierarchy
     terms = first(H.levels).terms; kept = map(t -> copy(t.k), terms)
     function voxel_solve_pullback(ū)
         ū = unthunk(ū)
-        ū isa AbstractZero && return NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent()
         all(map((t, k) -> t.k == k, terms, kept)) || update_hierarchy!(H, kept)
+        ū isa AbstractZero && return NoTangent(), NoTangent(), ZeroTangent(), ZeroTangent()
         rhs = similar(u); rhs .= ū      # `ū` may be lazy, as that of `sum`
         λ = converged_solve(H, rhs; reltol, maxiters)
         dks = map(terms) do t
