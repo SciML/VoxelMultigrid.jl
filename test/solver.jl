@@ -83,6 +83,10 @@ end
             @test stats.solved
             @test x ≈ vec(u) + (load - b) rtol = 1.0e-7
         end
+        # this reported success with other values on the free dofs when the operator read the fixed columns
+        sol = LinearSolve.solve(LinearSolve.LinearProblem(L, b; u0), LinearSolve.KrylovJL_GMRES(); reltol = 1.0e-10, abstol = 0.0)
+        @test LinearSolve.SciMLBase.successful_retcode(sol)
+        @test sol.u ≈ vec(u) rtol = 1.0e-7
     end
 end
 
@@ -93,6 +97,7 @@ end
     x = vec(load(nodes)) ./ 3; masked = x .* vec(free)     # not representable in Float32
     y = mul!(similar(x), H, x)
     @test y[fixed] == x[fixed]
+    work = only(H.wide); @test eltype(work) == Float64 && mul!(similar(x), H, x) == y && only(H.wide) === work
     exact = VoxelMultigrid.apply!(zeros(nodes), reshape(masked, nodes), H.levels[1])
     s = H.shifts[1][1]; exact .+= 2 .* dot(s, masked) .* s
     @test y[on] ≈ vec(exact)[on] rtol = 1.0e-13

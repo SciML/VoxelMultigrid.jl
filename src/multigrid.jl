@@ -136,13 +136,14 @@ struct CoarseWork{E}
     inverse::Matrix{E}    # the hierarchy's own `coarse` when that is on the host
 end
 
-struct Hierarchy{L, M, S, E}
+struct Hierarchy{L, M, S, E, W}
     levels::L
     steps::Vector{NTuple{3, Int}}  # fine cells per coarse cell, from each level to the next
     coarse::M          # inverse of the last level
     top::Vector{Float64}  # bound on the largest eigenvalue of D⁻¹A, per level
     shifts::S
     work::CoarseWork{E}
+    wide::Vector{W}    # a `Float64` work array for a narrower hierarchy, made by the first apply that needs it
 end
 
 const ELEMENTS = Dict{Any, Tuple{Matrix{Float64}, Float64}}(); const ELEMENTS_LOCK = ReentrantLock()
@@ -161,7 +162,8 @@ mask `free`. Coarse levels average the property and rebuild the element matrix a
 cell count is odd or down to 2 keeps its spacing while the others go on.
 The smoother's eigenvalue bound is the largest over the elements, `max λ(D_e⁻¹ K_e)`, which bounds the assembled one.
 The shifts act on the free dofs only: their weights on fixed nodes are dropped.
-The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hierarchy!`](@ref) changes them.
+The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hierarchy!`](@ref) changes them. The
+first product of a `Float64` vector with a narrower hierarchy adds 8 bytes per dof to it, for good.
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     E = eltype(diag); levels = Any[]; steps = NTuple{3, Int}[]; top = Float64[]
@@ -184,7 +186,8 @@ function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
     M = similar(diag, length(mask), length(mask)); inverse = M isa Matrix ? M : Matrix{E}(undef, size(M))
     work = CoarseWork(on, row, zeros(length(on), length(on)), inverse)
     shifts = collect(shifts); own_shifts = [(similar(w, at_least(E, w)), Float64(g)) for (w, g) in shifts]
-    H = Hierarchy(Tuple(levels), steps, M, top, own_shifts, work)
+    wide = typeof(similar(dg, Float64, ntuple(Returns(0), ndims(dg))))[]
+    H = Hierarchy(Tuple(levels), steps, M, top, own_shifts, work, wide)
     return update_hierarchy!(H, [k for (_, _, k) in terms]; diag, shifts)
 end
 
@@ -358,16 +361,19 @@ function vcycle!(H::Hierarchy, i = 1; degree = 3)
     return smooth!(l, H.top[i], degree, false)
 end
 
+"The `Float64` work array of a narrower hierarchy, the size of its finest level."
+wide_work(H::Hierarchy) = (isempty(H.wide) && push!(H.wide, similar(H.levels[1].diag, Float64)); only(H.wide))
 """
 The solver's operator on the finest level: `apply!` and the rank-one terms on the free dofs, the identity on the
-fixed ones, for any `u`. A `u` whose numbers fit the hierarchy's is masked into the work array `t` of that level;
-another, say `Float64` on a `Float32` hierarchy or complex, is masked as the kernel reads it, which is slower but
-keeps it as it is.
+fixed ones, for any `u`. A `u` whose numbers fit the hierarchy's is masked into the work array `t` of that level, a
+`Float64` one on a narrower hierarchy into `wide_work(H)`; any other, say complex, is masked as the kernel reads it,
+which is slower.
 """
 function apply!(y, u, H::Hierarchy)
     l = H.levels[1]
     fits = promote_type(eltype(u), eltype(l.t)) === eltype(l.t)
-    v, mask = fits ? ((@. l.t = l.free * u), nothing) : (u, l.free)
+    work = fits ? l.t : eltype(u) === Float64 ? wide_work(H) : nothing
+    v, mask = work === nothing ? (u, l.free) : ((@. work = l.free * u), nothing)
     gather!(y, v, l, mask)
     @. y = ifelse(l.free > 0, y, u)
     for (w, g) in H.shifts     # `w` is zero on the fixed dofs
