@@ -1,7 +1,8 @@
 # Runs the kernels on an NVIDIA GPU.
 module VoxelMultigridCUDAExt
 
-using VoxelMultigrid, CUDA
+using VoxelMultigrid: VoxelMultigrid
+using CUDA: CUDA, @cuda, CuArray, blockDim, blockIdx, threadIdx
 
 function each_index(body, out, range, args...)
     k = (blockIdx().x - 1) * blockDim().x + threadIdx().x
