@@ -178,3 +178,21 @@ end
     k = [isodd(i + j + l) ? tiny : 3tiny for i in 1:n[1], j in 1:n[2], l in 1:n[3]]
     @test all(x -> tiny <= x <= 3tiny, average(k))
 end
+
+@testset "a Float16 property is averaged without overflow" begin
+    # 2251 cells round up to 1126, and the step after that sums eight values of 10000
+    n = (2251, 1, 1); nodes = (n .+ 1..., 1); free = zeros(Float16, nodes); free[1:50, :, :, :] .= 1
+    H = hierarchy([(ExchangeLaw(), [1], fill(Float16(10000), n))], (0.25, 0.25, 0.25), zeros(Float16, nodes), free)
+    @test length(H.levels) > 2
+    @test all(l -> all(≈(10000), l.terms[1].k), H.levels)
+    @test all(isfinite, H.coarse)
+    @test all(isfinite, ldiv!(zeros(Float16, length(free)), VCycle(H), vec(free)))
+end
+
+@testset "a subnormal Float16 property is averaged, not lost" begin
+    n = (33, 32, 5); nodes = (n .+ 1..., 1); free = ones(Float16, nodes); free[:, end, :, :] .= 0; tiny = nextfloat(Float16(0))
+    k = [isodd(j) ? 2tiny : Float16(0) for i in 1:n[1], j in 1:n[2], l in 1:n[3]]     # nonzero next to the free face
+    H = hierarchy([(ExchangeLaw(), [1], k)], (32, 32, 32), zeros(Float16, nodes), free)
+    @test all(==(tiny), H.levels[2].terms[1].k)
+    @test all(isfinite, ldiv!(zeros(Float16, length(free)), VCycle(H), Float16(0.001) .* vec(free)))
+end

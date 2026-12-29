@@ -68,8 +68,10 @@ end
     end
 end
 # Between grids, `s` is how many fine cells make a coarse one along each axis, 1 or 2, or a `Stretch`.
+# A property is summed in `Float32` or its own type, whichever is wider, and only the average is converted back:
+# in `Float16` eight values of 10000 overflow, and the weighted terms of a subnormal property round to zero.
 @inline function coarsen_cells!(I, kc, k, s)
-    t = zero(eltype(kc))
+    t = zero(promote_type(eltype(kc), Float32))
     @inbounds for c in 0:1, b in 0:1, a in 0:1
         t += k[s[1] * I[1] - a * (s[1] - 1), s[2] * I[2] - b * (s[2] - 1), s[3] * I[3] - c * (s[3] - 1)]
     end
@@ -114,15 +116,15 @@ end
 @inline children(j, n, m) = (fld(Int64(j - 1) * n, Int64(m)) + 1):cld(Int64(j) * n, Int64(m))
 @inline share(::Type{E}, i, j, n, m) where {E} = ratio(E, min(Int64(i) * m, Int64(j) * n) - max(Int64(i - 1) * m, Int64(j - 1) * n), n)
 @inline function coarsen_cells!(I, kc, k, s::Stretch)
-    E = eltype(kc); t = zero(E); n, m = s.fine, s.coarse
+    F = promote_type(eltype(kc), Float32); t = zero(F); n, m = s.fine, s.coarse
     xs, ys, zs = children(I[1], n[1], m[1]), children(I[2], n[2], m[2]), children(I[3], n[3], m[3])
     lo = hi = @inbounds k[first(xs), first(ys), first(zs)]
     @inbounds for z in zs, y in ys, x in xs
         v = k[x, y, z]; lo, hi = min(lo, v), max(hi, v)
-        t += share(E, x, I[1], n[1], m[1]) * share(E, y, I[2], n[2], m[2]) * share(E, z, I[3], n[3], m[3]) * v
+        t += share(F, x, I[1], n[1], m[1]) * share(F, y, I[2], n[2], m[2]) * share(F, z, I[3], n[3], m[3]) * v
     end
     # the average lies between its values, also where the weighted terms of a subnormal one round to zero
-    return @inbounds kc[I[1], I[2], I[3]] = clamp(t, lo, hi)
+    return @inbounds kc[I[1], I[2], I[3]] = clamp(eltype(kc)(t), lo, hi)
 end
 @inline function add_prolonged!(I, u, c, s::Stretch)
     E = eltype(u); t = zero(E); n, m = s.fine, s.coarse
