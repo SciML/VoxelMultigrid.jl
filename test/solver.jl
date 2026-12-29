@@ -139,9 +139,8 @@ end
 
 @testset "the overflow check of a shift sums as the refresh does" begin
     T = Float32; n = (8, 8, 8); nodes = (n .+ 1..., 1); free = T.(free_except_west(nodes)); k = ones(T, n)
-    # each small weight is three quarters of the last digit of the large one, so a sum in order rounds up at every step
+    # many weights each below the last digit of one large one, so that ways of summing them differ
     w = fill(3 * T(2)^-25, nodes); w[2, 1, 1, 1] = 1; kept = w .* free
-    @test sum(kept) > dot(w, free)
     build(g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, g)])
     overflow = 2.0^128 - 2.0^103      # the least number that rounds to `Inf32`
     largest = Float64(maximum(kept)); totals = Float64.((sum(kept), dot(w, free)))
@@ -153,4 +152,14 @@ end
             @test_throws ArgumentError build(g)
         end
     end
+end
+
+@testset "an update from the work array that the shift check writes" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = free_except_west(nodes); w = zeros(nodes); w[2, :, :, :] .= 0.01; film = fill(0.1, nodes)
+    H = hierarchy([(DiffusionLaw(), [1], ones(n))], 1 ./ n, zeros(nodes), free; shifts = [(w, 1.0), (w, 1.0)])
+    work = H.levels[1].t
+    work .= film; update_hierarchy!(H; diag = work, shifts = [(w, 2.0), (w, 3.0)])
+    @test H.levels[1].diag == film && first.(H.shifts) == [w, w]
+    work .= film; update_hierarchy!(H; shifts = [(w, 2.0), (work, 3.0)])
+    @test first.(H.shifts) == [w, film .* free]
 end

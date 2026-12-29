@@ -268,10 +268,10 @@ function is_exchange_lost(::Type{E}, w, g) where {E}
     largest, total = maximum(abs, w), sum(w)
     return all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
 end
-"Whether `x` shares memory with coefficients that `H` stores."
+"Whether `x` shares memory with coefficients that `H` stores, or with the work array that the shift check writes."
 function is_stored(H::Hierarchy, x)
     l = first(H.levels); y = unwrapped(x)
-    return Base.mightalias(l.diag, y) || any(t -> Base.mightalias(t.k, y), l.terms) || any(shift -> Base.mightalias(first(shift), y), H.shifts)
+    return Base.mightalias(l.t, y) || Base.mightalias(l.diag, y) || any(t -> Base.mightalias(t.k, y), l.terms) || any(shift -> Base.mightalias(first(shift), y), H.shifts)
 end
 unwrapped(x) = (y = parent(x); y === x ? x : unwrapped(y))     # not every wrapper tells `mightalias` whose memory it uses; `PermutedDimsArray` does not
 
