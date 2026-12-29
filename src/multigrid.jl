@@ -30,27 +30,30 @@ struct LevelTerm{A, M, F}
     K::Matrix{Float64}        # the same matrix on the host, in full precision
 end
 
+# The value of `u` at a dof, as zero where the mask `free` fixes it; `nothing` masks nothing.
+Base.@propagate_inbounds value(u, ::Nothing, i, j, k, f) = u[i, j, k, f]
+Base.@propagate_inbounds value(u, free, i, j, k, f) = free[i, j, k, f] * u[i, j, k, f]
 # Row `row` of K_e times the fields' values at the corners of cell `c`.
-@inline function element_row(Ke, u, c, fields::NTuple{F, Int}, row) where {F}
+@inline function element_row(Ke, u, free, c, fields::NTuple{F, Int}, row) where {F}
     t = zero(eltype(u))
     @inbounds for g in 1:F, ez in 0:1, ey in 0:1, ex in 0:1
-        t += Ke[8 * (g - 1) + 1 + ex + 2ey + 4ez, row] * u[c[1] + ex, c[2] + ey, c[3] + ez, fields[g]]     # K_e is symmetric
+        t += Ke[8 * (g - 1) + 1 + ex + 2ey + 4ez, row] * value(u, free, c[1] + ex, c[2] + ey, c[3] + ez, fields[g])     # K_e is symmetric
     end
     return t
 end
 # (Σ_cells k_e K_e u_e) at node I, field number f of the law: the node gathers its (up to) 8 cells.
-@inline function node_row(u, k, Ke, fields, I, f)
+@inline function node_row(u, free, k, Ke, fields, I, f)
     s = zero(eltype(u)); n = size(k)
     @inbounds for dz in 0:1, dy in 0:1, dx in 0:1
         c = (I[1] - dx, I[2] - dy, I[3] - dz)
         (1 <= c[1] <= n[1] && 1 <= c[2] <= n[2] && 1 <= c[3] <= n[3]) || continue
-        s += k[c[1], c[2], c[3]] * element_row(Ke, u, c, fields, 8 * (f - 1) + 1 + dx + 2dy + 4dz)
+        s += k[c[1], c[2], c[3]] * element_row(Ke, u, free, c, fields, 8 * (f - 1) + 1 + dx + 2dy + 4dz)
     end
     return s
 end
-@inline function gather_term!(I, y, u, k, Ke, fields)
+@inline function gather_term!(I, y, u, free, k, Ke, fields)
     return @inbounds for f in 1:length(fields)
-        y[I[1], I[2], I[3], fields[f]] += node_row(u, k, Ke, fields, I, f)
+        y[I[1], I[2], I[3], fields[f]] += node_row(u, free, k, Ke, fields, I, f)
     end
 end
 # The property summed over the cells of each node with the corner's diagonal entry of K_e.
@@ -111,16 +114,16 @@ function refresh_diagonal!(l::Level)
     return l
 end
 
-"`y = (Σ_terms k_e K_e + diag) u` on level `l`, on the free and the fixed rows alike."
-function gather!(y, u, l::Level)
+"`y = (Σ_terms k_e K_e + diag) u` on every row of level `l`; the terms read `u` through the mask `free`, see `value`."
+function gather!(y, u, l::Level, free)
     @. y = l.diag * u
     for t in l.terms
-        run_kernel!(gather_term!, y, size(y)[1:3], u, t.k, t.Ke, t.fields)
+        run_kernel!(gather_term!, y, size(y)[1:3], u, free, t.k, t.Ke, t.fields)
     end
     return y
 end
 "`y = A u` on level `l`, for `u` zero on the fixed dofs."
-apply!(y, u, l::Level) = (gather!(y, u, l); y .*= l.free; y)
+apply!(y, u, l::Level) = (gather!(y, u, l, nothing); y .*= l.free; y)
 
 "A symmetric rank-one term `g w w'` of the operator, as `(w, g)`."
 const Shift{A} = Tuple{A, Float64}
@@ -221,7 +224,7 @@ function update_hierarchy!(H::Hierarchy, ks = nothing; diag = nothing, shifts = 
     ks === nothing || foreach((t, k) -> copyto!(t.k, k), l.terms, ks)
     diag === nothing || copyto!(l.diag, diag)
     shifts === nothing || for (i, (new, g)) in enumerate(shifts)
-        w = copyto!(first(H.shifts[i]), new); w .*= l.free
+        w = copyto!(first(H.shifts[i]), new); w .= ifelse.(l.free .> 0, w, zero(eltype(w)))
         H.shifts[i] = (w, g)
     end
     return refresh!(H)
@@ -240,10 +243,13 @@ is_lost(::Type{T}, x) where {T} = (y = T(x); iszero(y) != iszero(x) || isfinite(
 lost_error(what, T) = ArgumentError("$what has values that are zero or infinite in the hierarchy's $T; build a new hierarchy for them")
 "What the rank-one term `g w w'` adds to the diagonal of the coarse grids at a node of weight `w`; `total` is the sum of the weights."
 exchange(::Type{E}, g, w, total) where {E} = E(g * w * total)     # multiplied first: `g` alone may not fit in an `E`
-"Whether that becomes infinite in `E` for the largest weight."
+"Whether that becomes infinite in `E` for the largest weight on a free node, the only ones kept."
 function is_exchange_lost(::Type{E}, w, g, free) where {E}
-    largest, total = maximum(abs, w), dot(w, free)     # `total` is over the free nodes, the only weights kept
-    return all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
+    lost(largest, total) = all(isfinite, (g, largest, total)) && !isfinite(exchange(E, g, largest, total))
+    largest, total = maximum(abs, w), dot(w, free)     # over all nodes, the largest is a bound that needs no copy
+    all(isfinite, (largest, total)) && !lost(largest, total) && return false
+    kept = ifelse.(free .> 0, w, zero(eltype(w)))
+    return lost(maximum(abs, kept), sum(kept))
 end
 "Whether `x` shares memory with coefficients that `H` stores."
 function is_stored(H::Hierarchy, x)
@@ -340,14 +346,18 @@ end
 
 """
 The solver's operator on the finest level: `apply!` and the rank-one terms on the free dofs, the identity on the
-fixed ones, for any `u`. Uses the work array `t` of that level.
+fixed ones, for any `u`. A `u` whose numbers fit the hierarchy's is masked into the work array `t` of that level;
+another, say `Float64` on a `Float32` hierarchy or complex, is masked as the kernel reads it, which is slower but
+keeps it as it is.
 """
 function apply!(y, u, H::Hierarchy)
-    l = H.levels[1]; @. l.t = l.free * u
-    gather!(y, l.t, l)
-    @. y = l.free * y + (u - l.t)
+    l = H.levels[1]
+    fits = promote_type(eltype(u), eltype(l.t)) === eltype(l.t)
+    v, mask = fits ? ((@. l.t = l.free * u), nothing) : (u, l.free)
+    gather!(y, v, l, mask)
+    @. y = ifelse(l.free > 0, y, u)
     for (w, g) in H.shifts     # `w` is zero on the fixed dofs
-        y .+= eltype(y)(g * dot(w, l.t)) .* w
+        y .+= eltype(y)(g * dot(w, v)) .* w
     end
     return y
 end
@@ -416,7 +426,7 @@ Base.eltype(P::VCycle) = eltype(P.H)
 Base.size(P::VCycle, d...) = size(P.H, d...)
 function LinearAlgebra.ldiv!(y::AbstractVector, P::VCycle, r::AbstractVector)
     l = P.H.levels[1]; copyto!(l.r, r); l.r .*= l.free
-    u = vcycle!(P.H); y .= vec(u) .+ (r .- vec(l.r))     # the identity on the fixed dofs
+    u = vcycle!(P.H); y .= ifelse.(vec(l.free) .> 0, vec(u), r)
     return y
 end
 LinearAlgebra.mul!(y::AbstractVector, P::VCycle, r::AbstractVector) = ldiv!(y, P, r)

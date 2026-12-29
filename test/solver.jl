@@ -85,3 +85,33 @@ end
         end
     end
 end
+
+@testset "vectors of another number type than the hierarchy" begin
+    n = (8, 8, 8); nodes = (n .+ 1..., 1); free = free_except_west(nodes); fixed = findall(iszero, vec(free)); on = findall(!iszero, vec(free))
+    w = zeros(Float32, nodes); w[1:2, :, :, :] .= 0.01
+    H = hierarchy([(DiffusionLaw(), [1], Float32.(wave(n)))], 1 ./ n, zeros(Float32, nodes), Float32.(free); shifts = [(w, 2.0)])
+    x = vec(load(nodes)) ./ 3; masked = x .* vec(free)     # not representable in Float32
+    y = mul!(similar(x), H, x)
+    @test y[fixed] == x[fixed]
+    exact = VoxelMultigrid.apply!(zeros(nodes), reshape(masked, nodes), H.levels[1])
+    s = H.shifts[1][1]; exact .+= 2 .* dot(s, masked) .* s
+    @test y[on] ≈ vec(exact)[on] rtol = 1.0e-13
+    z = mul!(similar(x, ComplexF64), H, x .+ 2im .* x)
+    @test z ≈ (1 + 2im) .* y rtol = 1.0e-13
+    v = ldiv!(similar(x), VCycle(H), x); v32 = ldiv!(zeros(Float32, length(x)), VCycle(H), Float32.(x))
+    @test v[fixed] == x[fixed]
+    @test v[on] == v32[on]
+end
+
+@testset "shift weights on fixed nodes do not count towards overflow" begin
+    T = Float32; n = (8, 8, 8); nodes = (n .+ 1..., 1); free = T.(free_except_west(nodes)); k = ones(T, n)
+    kept = zeros(T, nodes); kept[end, :, :, :] .= 1
+    build(w, g) = hierarchy([(DiffusionLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, g)])
+    for dropped in (1.0f30, Inf32, NaN32)
+        w = copy(kept); w[1, :, :, :] .= dropped
+        for H in (build(w, 1.0e10), update_hierarchy!(build(kept, 1.0); shifts = [(w, 1.0e10)]))
+            @test H.shifts[1][1] == kept && H.coarse == build(kept, 1.0e10).coarse
+        end
+    end
+    @test_throws ArgumentError build(kept, 1.0e37)
+end
