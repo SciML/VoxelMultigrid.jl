@@ -19,7 +19,10 @@ end
 # The cache gets an array of its own for the solution. `cache.u` and `cache.b` keep the types they have here, so a view or integers
 # would stay.
 function SciMLBase.init(prob::LinearSolve.LinearProblem, alg::MultigridCGAlgorithm, args...; kwargs...)
-    (; u0, b) = prob; b isa AbstractArray && (b = float(b))     # the same array when it has floating-point numbers
+    (; u0, b) = prob
+    if b isa AbstractArray && float(eltype(b)) !== eltype(b)
+        b = promote_type(float(eltype(b)), eltype(hierarchy(prob.A)), u0 === nothing ? Union{} : eltype(u0)).(b)     # rounded once
+    end
     if u0 !== nothing
         E = eltype(u0); own = similar(u0, float(E) === E ? E : float(promote_type(E, eltype(b)))); own .= u0; u0 = own
     end

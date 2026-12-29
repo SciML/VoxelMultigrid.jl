@@ -496,7 +496,8 @@ end
 The solver of this package as an algorithm for LinearSolve.jl, available once that package is loaded: conjugate gradients
 preconditioned by one V-cycle, for `LinearProblem(linear_operator(H), b)`. It takes the hierarchy from the operator, so it
 needs no preconditioner, and does not use `Pl` and `Pr` when they are given. `b` and `u0` are real, flat or in the shape of the
-grid, and an `ArgumentError` is thrown for complex ones.
+grid, and an `ArgumentError` is thrown for complex ones. Integers and rationals are converted to
+floating point, and a load assigned to `cache.b` to the number type of that array: `Success` is about the load so rounded.
 
 ```julia
 sol = solve(LinearProblem(linear_operator(H), vec(load)), MultigridCG(); reltol = 1.0e-8)

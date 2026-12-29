@@ -209,6 +209,13 @@ end
     end
 end
 
+@testset "integers that need the number type of the guess" begin
+    L = linear_operator(one_voxel(ones(2, 2, 2, 1))); b = fill(2^53 + 1, 8)          # not a Float64
+    for load in (b, b .// 1)
+        sol = solve(LinearProblem(L, load; u0 = zeros(BigFloat, 8)), MultigridCG()); @test sol.retcode == ReturnCode.Success && norm(b .- sol.u) < 1.0e-20
+    end
+end
+
 @testset "adjoint solves" begin
     L = linear_operator(one_voxel(ones(Float32, 2, 2, 2, 1))); b = fill(1 + 2.0^-26, 8)          # no Float32 solution is this close
     cache = init(LinearProblem(L, b; u0 = zeros(Float32, 8)), MultigridCG(); reltol = 1.0e-10, abstol = 0.0, verbose = false)
