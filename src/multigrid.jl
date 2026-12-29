@@ -67,7 +67,7 @@ end
         d[I[1], I[2], I[3], f] += s
     end
 end
-# Between grids, `s` is how many fine cells make a coarse one along each axis, 1 or 2.
+# Between grids, `s` is how many fine cells make a coarse one along each axis, 1 or 2, or a `Stretch`.
 @inline function coarsen_cells!(I, kc, k, s)
     t = zero(eltype(kc))
     @inbounds for c in 0:1, b in 0:1, a in 0:1
@@ -93,6 +93,54 @@ end
     return @inbounds c[I[1], I[2], I[3], I[4]] = t
 end
 @inline inject_nodes!(I, c, f, s) = @inbounds c[I[1], I[2], I[3], I[4]] = f[s[1] * (I[1] - 1) + 1, s[2] * (I[2] - 1) + 1, s[3] * (I[3] - 1) + 1, I[4]]
+
+# Where an axis has an odd number of cells, no whole number of fine cells makes a coarse one. The coarse grid then
+# spans the same box with fewer, equal cells. With `n` fine and `m` coarse cells along an axis, measured so that the
+# box is `n m` long, fine node `i` is at `(i - 1) m` and coarse node `j` at `(j - 1) n`.
+"Cell counts of two grids on the same box, when they are not in a ratio of 1 or 2 along every axis."
+struct Stretch
+    fine::NTuple{3, Int}
+    coarse::NTuple{3, Int}
+end
+# The two coarse nodes around fine node `i` and their weights in linear interpolation.
+@inline function parents(::Type{E}, i, n, m) where {E}
+    q, r = divrem((i - 1) * m, n)
+    return (q + 1, q + 1 + (r > 0)), (E(n - r) / E(n), E(r) / E(n))
+end
+# The fine cells that coarse cell `j` overlaps, and the share of it that fine cell `i` covers.
+@inline children(j, n, m) = (fld((j - 1) * n, m) + 1):cld(j * n, m)
+@inline share(::Type{E}, i, j, n, m) where {E} = E(min(i * m, j * n) - max((i - 1) * m, (j - 1) * n)) / E(n)
+@inline function coarsen_cells!(I, kc, k, s::Stretch)
+    E = eltype(kc); t = zero(E); n, m = s.fine, s.coarse
+    @inbounds for z in children(I[3], n[3], m[3]), y in children(I[2], n[2], m[2]), x in children(I[1], n[1], m[1])
+        t += share(E, x, I[1], n[1], m[1]) * share(E, y, I[2], n[2], m[2]) * share(E, z, I[3], n[3], m[3]) * k[x, y, z]
+    end
+    return @inbounds kc[I[1], I[2], I[3]] = t
+end
+@inline function add_prolonged!(I, u, c, s::Stretch)
+    E = eltype(u); t = zero(E); n, m = s.fine, s.coarse
+    x, wx = parents(E, I[1], n[1], m[1]); y, wy = parents(E, I[2], n[2], m[2]); z, wz = parents(E, I[3], n[3], m[3])
+    @inbounds for f in 1:2, b in 1:2, a in 1:2
+        t += wx[a] * wy[b] * wz[f] * c[x[a], y[b], z[f], I[4]]
+    end
+    return @inbounds u[I[1], I[2], I[3], I[4]] += t
+end
+# The transpose of `add_prolonged!`: coarse node `j` gathers the fine nodes less than a coarse cell away.
+@inline reach(j, n, m) = max(1, fld((j - 2) * n, m) + 2):min(n + 1, cld(j * n, m))
+@inline tent(::Type{E}, i, j, n, m) where {E} = E(n - abs((i - 1) * m - (j - 1) * n)) / E(n)
+@inline function restrict_nodes!(I, c, r, s::Stretch)
+    E = eltype(c); t = zero(E); n, m = s.fine, s.coarse
+    @inbounds for z in reach(I[3], n[3], m[3]), y in reach(I[2], n[2], m[2]), x in reach(I[1], n[1], m[1])
+        t += tent(E, x, I[1], n[1], m[1]) * tent(E, y, I[2], n[2], m[2]) * tent(E, z, I[3], n[3], m[3]) * r[x, y, z, I[4]]
+    end
+    return @inbounds c[I[1], I[2], I[3], I[4]] = t
+end
+# A coarse node is fixed where the fine node nearest to it is.
+@inline nearest(j, n, m) = div(2 * (j - 1) * n + m, 2m) + 1
+@inline function inject_nodes!(I, c, f, s::Stretch)
+    n, m = s.fine, s.coarse
+    return @inbounds c[I[1], I[2], I[3], I[4]] = f[nearest(I[1], n[1], m[1]), nearest(I[2], n[2], m[2]), nearest(I[3], n[3], m[3]), I[4]]
+end
 
 """
 One grid level of `Σ_terms k_e K_e + diag`, restricted to the free dofs (`free` is 1 or 0). `dinv` is the inverse
@@ -138,13 +186,18 @@ end
 
 struct Hierarchy{L, M, S, E, W}
     levels::L
-    steps::Vector{NTuple{3, Int}}  # fine cells per coarse cell, from each level to the next
+    steps::Vector{Union{NTuple{3, Int}, Stretch}}  # how the grid of each level lies on that of the next
     coarse::M          # inverse of the last level
     top::Vector{Float64}  # bound on the largest eigenvalue of D⁻¹A, per level
     shifts::S
     work::CoarseWork{E}
     wide::Vector{W}    # a `Float64` work array for a narrower hierarchy, made by the first apply that needs it
 end
+
+# A grid of this many dofs is small enough to invert, and one of up to `DENSE` is still inverted rather than given up
+# an odd axis for: up to there a dense inverse takes about a second and 1.3 GB, and at twice that eight times as long.
+const DIRECT = 600
+const DENSE = 9000
 
 const ELEMENTS = Dict{Any, Tuple{Matrix{Float64}, Float64}}(); const ELEMENTS_LOCK = ReentrantLock()
 "The element matrix of `law` on a voxel with sides `h`, and the largest eigenvalue of its diagonally scaled form, computed once."
@@ -158,16 +211,21 @@ end
     hierarchy(terms, h, diag, free; shifts = []) -> Hierarchy
 
 Multigrid levels under the operator with `terms` `(law, fields, k)`, voxel sides `h`, nodal diagonal `diag` and
-mask `free`. Coarse levels average the property and rebuild the element matrix at the wider spacing; an axis whose
-cell count is odd or down to 2 keeps its spacing while the others go on.
+mask `free`. Coarse levels average the property and rebuild the element matrix at the wider spacing, until a grid has
+at most 600 dofs; the last one is inverted densely. Each level halves the even cell counts above 2. An axis that was
+given with an odd count is halved with them, rounding up, which puts coarse cells a little narrower than two fine ones
+on the same box. When no even count is left, a grid of at most 9000 dofs is inverted as it is; a larger one goes on by
+halving every axis, rounding up. An axis to be rounded up waits while its spacing is over 1.5 times that of another
+axis with more than 2 cells.
 The smoother's eigenvalue bound is the largest over the elements, `max λ(D_e⁻¹ K_e)`, which bounds the assembled one.
 The shifts act on the free dofs only: their weights on fixed nodes are dropped.
 The hierarchy keeps copies of the properties, `diag` and the shifts; [`update_hierarchy!`](@ref) changes them. The
 first product of a `Float64` vector with a narrower hierarchy adds 8 bytes per dof to it, for good.
 """
 function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
-    E = eltype(diag); levels = Any[]; steps = NTuple{3, Int}[]; top = Float64[]
+    E = eltype(diag); levels = Any[]; steps = Union{NTuple{3, Int}, Stretch}[]; top = Float64[]
     ks = [similar(k, at_least(E, k)) for (_, _, k) in terms]; dg = similar(diag); free = convert(typeof(dg), free)
+    given_odd = isodd.(size(first(ks))); limit = DENSE
     while true
         level_terms = map(terms, ks) do (law, fields, _), k
             K = first(element(law, h)); Ke = similar(diag, size(K)...); copyto!(Ke, E.(K))
@@ -176,9 +234,20 @@ function hierarchy(terms, h, diag, free; shifts = Shift{typeof(diag)}[])
         push!(top, maximum(last(element(law, h)) for (law, _, _) in terms))
         push!(levels, Level(Tuple(level_terms), dg, free))
         n = size(first(ks))
-        s = ntuple(d -> iseven(n[d]) && n[d] > 2 ? 2 : 1, 3)
-        maximum(s) == 2 && prod(n .+ 1) * size(diag, 4) > 600 || break
-        push!(steps, s); cells = n .÷ s; nodes = (cells .+ 1..., size(diag, 4)); h = s .* h
+        # an odd axis waits while its spacing is well above that of another: coarsening the weakly coupled one stalls the smoother
+        finest = minimum(ntuple(d -> n[d] > 2 ? h[d] : Inf, 3))
+        paced = ntuple(d -> n[d] > 2 && h[d] <= 1.5finest, 3)
+        even = ntuple(d -> n[d] > 2 && iseven(n[d]), 3)
+        dofs = prod(n .+ 1) * size(diag, 4)
+        if !any(even)
+            dofs > limit || break
+            limit = DIRECT     # a grid too large to invert: nothing is gained by stopping before a small one
+        end
+        halve = ntuple(d -> even[d] || paced[d] && (given_odd[d] || !any(even)), 3)
+        dofs > DIRECT && any(halve) || break
+        cells = ntuple(d -> halve[d] ? (n[d] + 1) >> 1 : n[d], 3)
+        s = all(d -> n[d] in (cells[d], 2cells[d]), 1:3) ? n .÷ cells : Stretch(n, cells)
+        push!(steps, s); nodes = (cells .+ 1..., size(diag, 4)); h = h .* (n ./ cells)
         ks = [similar(k, cells) for k in ks]; dg = similar(diag, nodes)
         free = run_kernel!(inject_nodes!, similar(free, nodes), nodes, free, s)
     end

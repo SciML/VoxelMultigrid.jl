@@ -26,6 +26,8 @@ Pkg.add(url = "https://github.com/SciML/VoxelMultigrid.jl")
 [`hierarchy`](@ref) builds the grid levels and [`solve!`](@ref) solves on them. Threads are Julia's: start it with
 `julia -t auto`. On a GPU, load CUDA.jl and pass the property, `diag`, `free`, `load` and `u` as `CuArray`s.
 
-Grid sizes need not be powers of two: each axis coarsens on its own while its voxel count is even. An odd number of
-voxels on every side leaves one grid, solved directly, so it only suits small problems. Shapes with strong random
-jumps in the property take more iterations and may not converge.
+Grid sizes need not be powers of two. Each level halves the even voxel counts above 2, and halves with them, rounding
+up, an axis that was given with an odd count, unless its voxels are more than 1.5 times as long as those along another
+axis. The coarsest grid is inverted densely: once no even count is left, a grid of up to 9000 dofs stays as it is, which
+can take about a second and 1.3 GB, and a larger one is coarsened further by rounding up.
+Shapes with strong random jumps in the property take more iterations and may not converge.
