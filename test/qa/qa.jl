@@ -1,7 +1,8 @@
 using SciMLTesting: run_qa
 using Test, VoxelMultigrid
-using CUDA # loads the extension, so that it is checked too; no GPU is needed for that
+using AMDGPU, CUDA # loads the extensions, so that they are checked too; no GPU is needed for that
 
+@test Base.get_extension(VoxelMultigrid, :VoxelMultigridAMDGPUExt) !== nothing
 @test Base.get_extension(VoxelMultigrid, :VoxelMultigridCUDAExt) !== nothing
 
 # The extension adds the GPU method of the internal `run_kernel!`, and takes the kernel names from CUDA, its

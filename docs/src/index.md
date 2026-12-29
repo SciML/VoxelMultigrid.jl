@@ -2,7 +2,7 @@
 
 Matrix-free geometric multigrid for large symmetric finite element problems on a box of equal voxels: diffusion,
 exchange (mass) terms and linear elasticity, with a different property in every voxel. Conjugate gradients with one
-V-cycle as preconditioner, on CPU threads or an NVIDIA GPU. No matrix is assembled except on the coarsest grid.
+V-cycle as preconditioner, on CPU threads, an NVIDIA GPU or an AMD GPU. No matrix is assembled except on the coarsest grid.
 
 ## Installation
 
@@ -24,7 +24,8 @@ Pkg.add(url = "https://github.com/SciML/VoxelMultigrid.jl")
   - `load` has the shape of `u` and is the right-hand side.
 
 [`hierarchy`](@ref) builds the grid levels and [`solve!`](@ref) solves on them. Threads are Julia's: start it with
-`julia -t auto`. On a GPU, load CUDA.jl and pass the property, `diag`, `free`, `load` and `u` as `CuArray`s.
+`julia -t auto`. On a GPU, load CUDA.jl or
+AMDGPU.jl and pass the property, `diag`, `free`, `load` and `u` as `CuArray`s or `ROCArray`s.
 
 Grid sizes need not be powers of two: each axis coarsens on its own while its voxel count is even. An odd number of
 voxels on every side leaves one grid, solved directly, so it only suits small problems. Shapes with strong random

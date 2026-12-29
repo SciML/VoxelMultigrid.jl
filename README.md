@@ -11,10 +11,10 @@
 
 Matrix-free geometric multigrid for large symmetric finite element problems on a box of equal voxels: diffusion, exchange
 (mass) terms and linear elasticity, with a different property in every voxel. Conjugate gradients with one V-cycle as
-preconditioner, on CPU threads or an NVIDIA GPU. No matrix is assembled except on the coarsest grid.
+preconditioner, on CPU threads, an NVIDIA GPU or an AMD GPU. No matrix is assembled except on the coarsest grid.
 
 ```julia
-using VoxelMultigrid                    # and `using CUDA` to run on CuArrays
+using VoxelMultigrid                    # and `using CUDA` or `using AMDGPU` to run on their arrays
 
 n = 64; h = (1 / n, 1 / n, 1 / n)       # voxels per side, their sides
 k = [1 + 0.9 * sin(5i / n) for i in 1:n, j in 1:n, l in 1:n]                 # property per voxel
@@ -29,7 +29,7 @@ u = zeros(nodes); iterations = solve!(u, load, H; tol = 1e-8)
 ```
 
 - For elasticity use `(ElasticLaw(0.3), [1, 2, 3], E)`; sides without a fixed value are load-free. Several laws add up.
-- On a GPU, make `k`, `diag`, `free`, `load` and `u` `CuArray`s.
+- On a GPU, make `k`, `diag`, `free`, `load` and `u` `CuArray`s (CUDA.jl) or `ROCArray`s (AMDGPU.jl).
 - `solve!` starts from `u`, and throws `VoxelSolveError` when it does not reach `tol`.
 - `solve!` runs Krylov.jl's conjugate gradients. The same solver works through LinearSolve.jl:
   `solve(LinearProblem(linear_operator(H), vec(load)), KrylovJL_CG(); Pl = VCycle(H))`.

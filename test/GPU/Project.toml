@@ -1,7 +1,10 @@
 [deps]
+AMDGPU = "21141c5a-9bdb-4563-92ae-f87d6854732e"
 CUDA = "052768ef-5323-5732-b1bb-66c8b64840ba"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+LinearSolve = "7ed4a6bd-45f5-4d41-b270-4a48e9bafcae"
 SafeTestsets = "1bc83da4-3b8d-516f-aca4-4fe02f6d838f"
+SciMLOperators = "c0aeaf25-5076-4817-a8d5-81caf7dfa961"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 VoxelMultigrid = "b410b6b0-8c1d-4574-a0b7-b2c11e74bdc8"
 
@@ -9,8 +12,11 @@ VoxelMultigrid = "b410b6b0-8c1d-4574-a0b7-b2c11e74bdc8"
 VoxelMultigrid = {path = "../.."}
 
 [compat]
+AMDGPU = "2.7"
 CUDA = "6"
 LinearAlgebra = "1"
+LinearSolve = "5"
 SafeTestsets = "0.1, 1"
+SciMLOperators = "1"
 Test = "1"
 julia = "1.11"

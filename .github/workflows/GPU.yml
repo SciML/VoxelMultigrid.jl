@@ -1,15 +1,20 @@
-# Manual only until a GPU runner is confirmed for this repository: a pull request job
-# waiting on a runner that does not exist would never finish.
-name: "CUDA Tests"
+# Manual only until GPU runners are confirmed for this repository: a pull request job
+# waiting on a runner that does not exist would never finish. The GPU group tests every
+# backend that works on the runner it is given, CUDA or AMDGPU.
+name: "GPU Tests"
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "Runner labels as a JSON list, of a machine with an NVIDIA or AMD GPU"
+        default: '["self-hosted", "gpu-v100"]'
 
 jobs:
-  cuda:
+  gpu:
     uses: "SciML/.github/.github/workflows/tests.yml@v1"
     with:
       group: "GPU"
-      runner: '["self-hosted", "gpu-v100"]'
+      runner: "${{ inputs.runner }}"
       timeout-minutes: 120
     secrets: "inherit"
