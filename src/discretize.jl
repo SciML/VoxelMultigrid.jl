@@ -7,7 +7,8 @@ A problem on voxels, for `discretize(system, discretization)` of SciMLBase.jl, a
 `terms`, `free`, `diag` and `shifts` are those of [`hierarchy`](@ref), and `load` is the right-hand side on the nodes.
 `free` and `diag` have the shape `(nodes..., fields)`, and the number type and array type of `diag` are those the
 hierarchy stores; by default it is zero, in floating point. `load` has the shape of `free` or is a vector. Each term
-names as many fields as its law has, all different and all in `free`. The arrays are kept, not copied.
+names as many fields as its law has, all different and all in `free`. The list of terms and their fields are copied into
+tuples; the arrays are kept, not copied.
 """
 struct VoxelSystem{T, L, F, D, S}
     terms::T
@@ -17,6 +18,8 @@ struct VoxelSystem{T, L, F, D, S}
     shifts::S
     # `hierarchy` checks neither, and its kernels index by the fields without bounds checks
     function VoxelSystem(terms, load, free; diag = float.(zero(free)), shifts = Shift{typeof(diag)}[])
+        ndims(free) == ndims(diag) == 4 || throw(DimensionMismatch("free and diag take the shape (nodes..., fields), got $(size(free)) and $(size(diag))"))
+        terms = map(((law, fields, k),) -> (law, Tuple(fields), k), Tuple(terms))     # what is checked here cannot change later
         for (law, fields, _) in terms
             length(fields) == nfields(law) && allunique(fields) && all(in(1:size(free, 4)), fields) ||
                 throw(ArgumentError("$law takes $(nfields(law)) different fields of the $(size(free, 4)) in `free`, got $fields"))

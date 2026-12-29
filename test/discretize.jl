@@ -76,3 +76,18 @@ end
         @test discretize(VoxelSystem(terms, right, free), disc).b == ones(length(free))
     end
 end
+
+@testset "the system keeps its own term list and fields" begin
+    free = ones(9, 9, 9, 1); free[1, :, :, :] .= 0; fields = [1]; k = ones(8, 8, 8); terms = [(DiffusionLaw(), fields, k)]
+    system = VoxelSystem(terms, free, free); fields[1] = 2; push!(terms, (DiffusionLaw(), [3], k))
+    @test system.terms === ((DiffusionLaw(), (1,), k),)
+    sol = LinearSolve.solve(discretize(system, VoxelDiscretization((8, 8, 8), (1, 1, 1))), MultigridCG())
+    @test succeeded(sol)
+end
+
+@testset "free and diag have an axis of fields" begin
+    free = ones(9, 9, 9); terms = [(DiffusionLaw(), [1], ones(8, 8, 8))]; four = ones(9, 9, 9, 1)
+    @test_throws DimensionMismatch VoxelSystem(terms, free, free)
+    @test_throws DimensionMismatch VoxelSystem(terms, free, four; diag = free)
+    @test_throws DimensionMismatch VoxelSystem(terms, free, free; diag = four)
+end
