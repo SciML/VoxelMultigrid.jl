@@ -228,12 +228,15 @@ function ready(H, what, old, new)
     same = length(old) == length(new) && all(d -> size(old, d) == size(new, d), 1:max(ndims(old), ndims(new)))     # (9, 9, 9) is (9, 9, 9, 1)
     same || throw(DimensionMismatch("$what of size $(size(new)), the hierarchy has $(size(old))"))
     T, S = eltype(old), eltype(new)
-    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(Base.Fix1(is_lost, T), new) || throw(lost_error(what, T))     # a closure over `T` is no GPU argument
+    S === T || S <: AbstractFloat && promote_type(S, T) === T || !any(IsLost{T}(), new) || throw(lost_error(what, T))
     old isa Array && S <: Union{AbstractFloat, Integer, Rational} || S === T || return T.(new)
     return new !== old && is_stored(H, new) ? copy(new) : new     # another array may be written before this one is read
 end
 "Whether `x` becomes zero or infinite as a `T`. Rounding is no loss."
 is_lost(::Type{T}, x) where {T} = (y = T(x); iszero(y) != iszero(x) || isfinite(y) != isfinite(x))
+"`is_lost` for `T` as a GPU kernel argument: it holds nothing, so no adapter has to convert it. A `Function`, or `any` iterates the array."
+struct IsLost{T} <: Function end
+(::IsLost{T})(x) where {T} = is_lost(T, x)
 lost_error(what, T) = ArgumentError("$what has values that are zero or infinite in the hierarchy's $T; build a new hierarchy for them")
 "What the rank-one term `g w w'` adds to the diagonal of the coarse grids at a node of weight `w`; `total` is the sum of the weights."
 exchange(::Type{E}, g, w, total) where {E} = E(g * w * total)     # multiplied first: `g` alone may not fit in an `E`

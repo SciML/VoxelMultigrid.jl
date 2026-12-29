@@ -120,6 +120,8 @@ end
 end
 
 @testset "values that the number type cannot hold" begin
+    lost_predicate = VoxelMultigrid.IsLost{Float32}()     # `any` takes it into a GPU kernel, which only a `Function` gets it to do
+    @test isbits(lost_predicate) && lost_predicate isa Function
     n = (8, 8, 8); nodes = (n .+ 1..., 1); T = Float32; free = clamped(T, nodes); k = wave(T, n, 5); w = face(T, nodes, 2, 0.01)
     H = hierarchy([(DiffusionLaw(), [1], k), (ExchangeLaw(), [1], k)], 1 ./ n, zeros(T, nodes), free; shifts = [(w, 1.0)]); before = deepcopy(H)
     for lost in (1.0e-48, -1.0e-48, 1.0e40)
