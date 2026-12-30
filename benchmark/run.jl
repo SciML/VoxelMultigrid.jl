@@ -72,7 +72,7 @@ function amg_solve(A, b, ml)
     return x, stats.niter
 end
 
-loadavg() = split(read("/proc/loadavg", String))[1]
+loadavg() = @sprintf("%.2f", Sys.loadavg()[1])
 
 function report(io, key, solver, assembly; setup = NaN, solve = NaN, iterations = -1, relres = NaN, bytes = NaN, reps = 0, note = "")
     status = reps == 0 ? "skipped" : relres <= 10TOL ? "ok" : "failed"
@@ -117,8 +117,14 @@ function run_case(io, n, lawname, law, F, propname, k, only_voxel)
         report(io, key, "VoxelMultigrid", NaN; m.setup, m.solve, m.iterations, relres = relres(m.x), bytes = Base.summarysize(m.solver), m.reps)
     end
     only_voxel && return nothing
+    amg = F == 1 ? ["AMG Ruge-Stuben" => (Aff, on) -> ruge_stuben(Aff), "AMG smoothed aggregation" => (Aff, on) -> smoothed_aggregation(Aff)] :
+        [
+            "AMG smoothed aggregation" => (Aff, on) -> smoothed_aggregation(Aff; B = rigid_body_modes(n, on)),
+            # without the near-nullspace: more iterations, a fraction of the memory
+            "AMG smoothed aggregation, no modes" => (Aff, on) -> smoothed_aggregation(Aff),
+        ]
     if A === nothing
-        for solver in ("AMG smoothed aggregation", "CHOLMOD")
+        for solver in [first.(amg); "CHOLMOD"]
             report(io, key, solver, NaN; note = "not assembled")
         end
         return nothing
@@ -130,19 +136,13 @@ function run_case(io, n, lawname, law, F, propname, k, only_voxel)
     bf = b[on]
     full(xf) = (x = zeros(length(b)); x[on] = xf; x)
 
-    amg = F == 1 ? ["AMG Ruge-Stuben" => () -> ruge_stuben(Aff), "AMG smoothed aggregation" => () -> smoothed_aggregation(Aff)] :
-        [
-            "AMG smoothed aggregation" => () -> smoothed_aggregation(Aff; B = rigid_body_modes(n, on)),
-            # without the near-nullspace: more iterations, a fraction of the memory
-            "AMG smoothed aggregation, no modes" => () -> smoothed_aggregation(Aff),
-        ]
     for (solver, setup) in amg
         if lawname == "elasticity" && solver == "AMG smoothed aggregation" && n > LARGEST_WITH_MODES
             report(io, key, solver, assembly; note = "needs more than 20 GB")
             continue
         end
         attempt(io, key, solver, assembly) do
-            m = measure(setup, ml -> amg_solve(Aff, bf, ml))
+            m = measure(() -> setup(Aff, on), ml -> amg_solve(Aff, bf, ml))
             ml = m.solver
             note = "$(length(ml.levels) + 1) levels, coarsest $(size(ml.final_A, 1))"
             report(io, key, solver, assembly; m.setup, m.solve, m.iterations, relres = relres(full(m.x)), bytes = Base.summarysize(ml), m.reps, note)
